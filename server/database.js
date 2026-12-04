@@ -116,6 +116,33 @@ if (!submissionColumns.includes("file_key")) db.exec("ALTER TABLE submissions AD
 if (!submissionColumns.includes("file_name")) db.exec("ALTER TABLE submissions ADD COLUMN file_name TEXT");
 if (!submissionColumns.includes("file_size")) db.exec("ALTER TABLE submissions ADD COLUMN file_size INTEGER");
 
+const assignmentColumns = db.prepare("PRAGMA table_info(assignments)").all().map((column) => column.name);
+if (!assignmentColumns.includes("topic")) db.exec("ALTER TABLE assignments ADD COLUMN topic TEXT NOT NULL DEFAULT 'General'");
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS announcement_comments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    announcement_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    body TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (announcement_id) REFERENCES announcements(id) ON DELETE CASCADE,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS course_materials (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    course_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    resource_url TEXT NOT NULL DEFAULT '',
+    topic TEXT NOT NULL DEFAULT 'General',
+    created_by INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    FOREIGN KEY (course_id) REFERENCES courses(id) ON DELETE CASCADE,
+    FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE CASCADE
+  );
+`);
+
 const count = db.prepare("SELECT COUNT(*) AS total FROM users").get().total;
 const shouldSeedDemo = process.env.SEED_DEMO_DATA === "true" || process.env.NODE_ENV !== "production" || !process.env.BOOTSTRAP_ADMIN_EMAIL;
 

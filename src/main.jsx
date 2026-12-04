@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import "./styles.css";
 
 const categories = ["All", "Development", "Data & AI", "Design", "Business"];
-const pages = ["home", "courses", "saved-courses", "login", "register", "dashboard", "people", "profile", "grades", "universities", "credits"];
+const pages = ["home", "courses", "saved-courses", "login", "register", "classroom", "people", "profile", "grades", "universities", "credits"];
 const ConfirmContext = createContext(null);
 
 function useConfirm() {
@@ -86,6 +86,7 @@ function Icon({ name, size = 19 }) {
     home: <><path d="m3 10 9-7 9 7" /><path d="M5 9v11h14V9M9 20v-6h6v6" /></>,
     book: <><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" /><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z" /></>,
     grid: <><rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" /><rect x="3" y="14" width="7" height="7" rx="1.5" /></>,
+    layers: <><path d="m12 2 9 4.5-9 4.5-9-4.5L12 2Z" /><path d="m3 12 9 4.5 9-4.5" /><path d="m3 17.5 9 4.5 9-4.5" /></>,
     search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-4-4" /></>,
     arrow: <><path d="M5 12h14" /><path d="m12 5 7 7-7 7" /></>,
     check: <><path d="m5 12 4 4L19 6" /></>,
@@ -104,6 +105,7 @@ function Icon({ name, size = 19 }) {
     chart: <><path d="M3 3v18h18" /><path d="M7 15v2M12 10v7M17 6v11" /></>,
     lock: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
     heart: <><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z" /></>,
+    sidebar: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
@@ -118,13 +120,31 @@ function App() {
     return parseRoute().page;
   });
   const [profileId, setProfileId] = useState(() => parseRoute().profileId);
+  const [workspaceCourseId, setWorkspaceCourseId] = useState(null);
   const [detailCourse, setDetailCourse] = useState(null);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("coursepulse-sidebar-collapsed") === "true";
+    } catch {
+      return false;
+    }
+  });
   const footerBrandClicks = useRef([]);
+
+  function toggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("coursepulse-sidebar-collapsed", String(next));
+      } catch {}
+      return next;
+    });
+  }
 
   const notify = useCallback((message) => {
     setNotice(message);
@@ -215,7 +235,7 @@ function App() {
       const result = await api(`/auth/${mode}`, { method: "POST", body: JSON.stringify(form) });
       setUser(result.user);
       notify(mode === "login" ? `Welcome back, ${result.user.name.split(" ")[0]}.` : "Your account is ready. Welcome to coursePulse!");
-      go("dashboard");
+      go("classroom");
     } catch (error) {
       notify(error.message);
     } finally {
@@ -298,78 +318,179 @@ function App() {
   }
 
   const isCatalog = page === "courses";
+  const navItems = [
+    { id: "home", label: "Home", icon: "home", active: page === "home" },
+    { id: "courses", label: "Courses", icon: "book", active: isCatalog },
+    { id: "universities", label: "Universities", icon: "cap", active: page === "universities" },
+    ...(user ? [
+      { id: "classroom", label: "Classroom", icon: "layers", active: page === "classroom" },
+      { id: "saved-courses", label: "Saved", icon: "heart", active: page === "saved-courses" },
+      { id: "people", label: "People", icon: "users", active: page === "people" },
+    ] : []),
+    ...(user?.role === "student" ? [
+      { id: "grades", label: "Grades", icon: "chart", active: page === "grades" },
+    ] : []),
+  ];
 
   return (
     <div className="app-shell">
-      <header className="topbar">
-        <button className="brand" onClick={() => go("home")} aria-label="coursePulse home">
-          <span className="brand-mark"><img src="/coursepulse-logo.png" alt="" /></span>
-          <span>course<span>Pulse</span></span>
-        </button>
-        <button className="mobile-toggle" onClick={() => setMobileOpen(!mobileOpen)} aria-label="Toggle navigation">
-          <Icon name={mobileOpen ? "close" : "menu"} />
-        </button>
-        <nav className={`top-nav ${mobileOpen ? "is-open" : ""}`}>
-          <button className={page === "home" ? "nav-link active" : "nav-link"} onClick={() => go("home")}>Home</button>
-          <button className={isCatalog ? "nav-link active" : "nav-link"} onClick={() => go("courses")}>Explore courses</button>
-          <button className={page === "universities" ? "nav-link active" : "nav-link"} onClick={() => go("universities")}>Universities</button>
-          {user && <button className={page === "dashboard" ? "nav-link active" : "nav-link"} onClick={() => go("dashboard")}>My workspace</button>}
-          {user && <button className={page === "saved-courses" ? "nav-link active" : "nav-link"} onClick={() => go("saved-courses")}>Saved courses</button>}
-          {user && <button className={page === "people" ? "nav-link active" : "nav-link"} onClick={() => go("people")}>People</button>}
-          {user?.role === "student" && <button className={page === "grades" ? "nav-link active" : "nav-link"} onClick={() => go("grades")}>Grades</button>}
-          <div className="nav-actions">
-            {user ? (
-              <>
-                <NotificationsMenu key={user.id} notify={notify} />
-                <button className={`nav-user ${page === "profile" ? "active" : ""}`} onClick={() => go("profile")} aria-label={`View ${user.name}'s profile`} title="View your profile"><span className="avatar">{initials(user.name)}</span>{user.name.split(" ")[0]}</button>
-                <button className="button button-quiet button-small" onClick={signOut}><Icon name="logout" size={16} /> Sign out</button>
-              </>
-            ) : (
-              <>
-                <button className="button button-quiet button-small" onClick={() => go("login")}>Sign in</button>
-                <button className="button button-primary button-small" onClick={() => go("register")}>Get started <Icon name="arrow" size={15} /></button>
-              </>
-            )}
+      {mobileOpen && <div className="sidebar-backdrop" onClick={() => setMobileOpen(false)} aria-hidden="true" />}
+
+      <aside className={`sidebar ${sidebarCollapsed ? "is-collapsed" : ""} ${mobileOpen ? "is-mobile-open" : ""}`} aria-label="Primary navigation">
+        <div className="sidebar-header">
+          <button type="button" className="brand sidebar-brand" onClick={() => { go("home"); setMobileOpen(false); }} aria-label="coursePulse home" title={sidebarCollapsed ? "coursePulse" : undefined}>
+            <span className="brand-mark"><img src="/coursepulse-logo.png" alt="" /></span>
+            <span className="brand-wordmark">course<span>Pulse</span></span>
+          </button>
+          <button
+            type="button"
+            className="sidebar-toggle"
+            onClick={toggleSidebar}
+            aria-label={sidebarCollapsed ? "Expand sidebar" : "Minimize sidebar"}
+            title={sidebarCollapsed ? "Expand menu" : "Minimize menu"}
+          >
+            <Icon name="sidebar" size={17} />
+          </button>
+          <button
+            type="button"
+            className="sidebar-mobile-close"
+            onClick={() => setMobileOpen(false)}
+            aria-label="Close navigation"
+          >
+            <Icon name="close" size={18} />
+          </button>
+        </div>
+
+        <nav className="sidebar-nav">
+          <div className="sidebar-section-label">Menu</div>
+          <div className="sidebar-menu">
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className={`sidebar-link ${item.active ? "active" : ""}`}
+                onClick={() => { go(item.id); setMobileOpen(false); }}
+                title={sidebarCollapsed ? item.label : undefined}
+                aria-label={item.label}
+              >
+                <span className="sidebar-link-icon"><Icon name={item.icon} size={19} /></span>
+                <span className="sidebar-link-label">{item.label}</span>
+              </button>
+            ))}
           </div>
         </nav>
-      </header>
 
-      <main>
-        {page === "home" && <HomePage go={go} courses={courses} user={user} />}
-        {page === "universities" && <UniversitiesPage go={go} />}
-        {page === "credits" && <CreditsPage go={go} />}
-        {page === "courses" && (
-          <CoursesPage courses={filteredCourses} allCourses={courses} query={query} setQuery={setQuery}
-            category={category} setCategory={setCategory} onEnroll={enroll} busy={busy} user={user} go={go}
-            enrolledIds={enrolledIds} onDetails={setDetailCourse} savedCourses={savedCourses}
-            onToggleSaved={toggleSavedCourse} />
-        )}
-        {page === "saved-courses" && user && <SavedCoursesPage courses={savedCourses} user={user} go={go}
-          onEnroll={enroll} busy={busy} onDetails={setDetailCourse} onToggleSaved={toggleSavedCourse}
-          enrolledIds={enrolledIds} />}
-        {page === "saved-courses" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
-        {page === "people" && user && <PeoplePage go={go} />}
-        {page === "people" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
-        {page === "profile" && user && <ProfilePage key={profileId || user.id} user={user} targetId={profileId || user.id} setUser={setUser} notify={notify} go={go} />}
-        {page === "grades" && user?.role === "student" && <GradesPage notify={notify} go={go} />}
-        {(page === "profile" || page === "grades") && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
-        {page === "login" && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
-        {page === "register" && <AuthPage mode="register" onSubmit={handleAuth} busy={busy} go={go} />}
-        {page === "dashboard" && user && (
-          <Dashboard user={user} data={dashboard} onRefresh={async () => { await Promise.all([loadDashboard(), loadCourses()]); }}
-            notify={notify} go={go} onDrop={drop} onDetails={setDetailCourse} />
-        )}
-        {page === "dashboard" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
-      </main>
+        <div className="sidebar-footer">
+          {user ? (
+            <>
+              <NotificationsMenu key={user.id} notify={notify} />
+              <button
+                type="button"
+                className={`sidebar-link sidebar-profile-btn ${page === "profile" ? "active" : ""}`}
+                onClick={() => { go("profile"); setMobileOpen(false); }}
+                aria-label={`View ${user.name}'s profile`}
+                title={sidebarCollapsed ? `${user.name} (${user.role})` : undefined}
+              >
+                <span className="sidebar-link-icon"><span className="avatar">{initials(user.name)}</span></span>
+                <span className="sidebar-link-label">
+                  <span className="sidebar-user-name">{user.name.split(" ")[0]}</span>
+                  <span className="sidebar-user-role">{user.role}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="sidebar-link"
+                onClick={() => { signOut(); setMobileOpen(false); }}
+                title={sidebarCollapsed ? "Sign out" : undefined}
+                aria-label="Sign out"
+              >
+                <span className="sidebar-link-icon"><Icon name="logout" size={18} /></span>
+                <span className="sidebar-link-label">Sign out</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`sidebar-link ${page === "login" ? "active" : ""}`}
+                onClick={() => { go("login"); setMobileOpen(false); }}
+                title={sidebarCollapsed ? "Sign in" : undefined}
+                aria-label="Sign in"
+              >
+                <span className="sidebar-link-icon"><Icon name="user" size={18} /></span>
+                <span className="sidebar-link-label">Sign in</span>
+              </button>
+              <button
+                type="button"
+                className={`sidebar-link sidebar-link-primary ${page === "register" ? "active" : ""}`}
+                onClick={() => { go("register"); setMobileOpen(false); }}
+                title={sidebarCollapsed ? "Create account" : undefined}
+                aria-label="Create account"
+              >
+                <span className="sidebar-link-icon"><Icon name="plus" size={18} /></span>
+                <span className="sidebar-link-label">Create account</span>
+              </button>
+            </>
+          )}
+        </div>
+      </aside>
 
-      <footer className="footer">
-        <button type="button" className="footer-brand" onClick={handleFooterBrandClick} aria-label="coursePulse">
-          <span className="brand-mark"><img src="/coursepulse-logo.png" alt="" /></span>
-          <strong>course<span>Pulse</span></strong>
-        </button>
-        <span>Academic Course Portal</span>
-        <span>© {new Date().getFullYear()} coursePulse</span>
-      </footer>
+      <div className="app-main">
+        <header className="mobile-bar">
+          <button type="button" className="mobile-toggle" onClick={() => setMobileOpen(true)} aria-label="Open navigation">
+            <Icon name="menu" size={20} />
+          </button>
+          <button type="button" className="brand" onClick={() => go("home")} aria-label="coursePulse home">
+            <span className="brand-mark"><img src="/coursepulse-logo.png" alt="" /></span>
+            <span>course<span>Pulse</span></span>
+          </button>
+        </header>
+
+        <main>
+          {page === "home" && <HomePage go={go} courses={courses} user={user} />}
+          {page === "universities" && <UniversitiesPage go={go} />}
+          {page === "credits" && <CreditsPage go={go} />}
+          {page === "courses" && (
+            <CoursesPage courses={filteredCourses} allCourses={courses} query={query} setQuery={setQuery}
+              category={category} setCategory={setCategory} onEnroll={enroll} busy={busy} user={user} go={go}
+              enrolledIds={enrolledIds} onDetails={setDetailCourse} savedCourses={savedCourses}
+              onToggleSaved={toggleSavedCourse} notify={notify}
+              onCourseCreated={async () => { await Promise.all([loadCourses(), loadDashboard()]); }} />
+          )}
+          {page === "saved-courses" && user && <SavedCoursesPage courses={savedCourses} user={user} go={go}
+            onEnroll={enroll} busy={busy} onDetails={setDetailCourse} onToggleSaved={toggleSavedCourse}
+            enrolledIds={enrolledIds} />}
+          {page === "saved-courses" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
+          {page === "people" && user && <PeoplePage go={go} />}
+          {page === "people" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
+          {page === "profile" && user && <ProfilePage key={profileId || user.id} user={user} targetId={profileId || user.id} setUser={setUser} notify={notify} go={go} />}
+          {page === "grades" && user?.role === "student" && <GradesPage notify={notify} go={go} />}
+          {(page === "profile" || page === "grades") && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
+          {page === "login" && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
+          {page === "register" && <AuthPage mode="register" onSubmit={handleAuth} busy={busy} go={go} />}
+          {page === "classroom" && user && (
+            <ClassroomWorkspace
+              user={user}
+              courses={dashboard?.courses || []}
+              selectedCourseId={workspaceCourseId}
+              onSelectCourse={setWorkspaceCourseId}
+              notify={notify}
+              go={go}
+              onRefreshDashboard={loadDashboard}
+            />
+          )}
+          {page === "classroom" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
+        </main>
+
+        <footer className="footer">
+          <button type="button" className="footer-brand" onClick={handleFooterBrandClick} aria-label="coursePulse">
+            <span className="brand-mark"><img src="/coursepulse-logo.png" alt="" /></span>
+            <strong>course<span>Pulse</span></strong>
+          </button>
+          <span>Academic Course Portal</span>
+          <span>© {new Date().getFullYear()} coursePulse</span>
+        </footer>
+      </div>
       {detailCourse && (
         <CourseDetailModal course={detailCourse} user={user} enrolled={enrolledIds.has(detailCourse.id)} busy={busy}
           onClose={() => setDetailCourse(null)} go={go}
@@ -489,7 +610,7 @@ function HomePage({ go, courses, user }) {
           <div className="hero-actions">
             <button className="button button-primary button-large" onClick={() => go("courses")}>Browse catalog <Icon name="arrow" size={18} /></button>
             {user
-              ? <button className="button button-outline button-large" onClick={() => go("dashboard")}>Open workspace <Icon name="arrow" size={17} /></button>
+              ? <button className="button button-outline button-large" onClick={() => go("classroom")}>Open classroom <Icon name="arrow" size={17} /></button>
               : <button className="button button-outline button-large" onClick={() => go("register")}>Create account</button>}
           </div>
         </div>
@@ -513,8 +634,8 @@ function HomePage({ go, courses, user }) {
               <span><Icon name="book" size={16} /> Course Catalog</span>
               <Icon name="arrow" size={15} />
             </button>
-            <button type="button" className="hero-summary-link" onClick={() => go(user ? "dashboard" : "login")}>
-              <span><Icon name="clock" size={16} /> {user ? "My Dashboard" : "Student & Instructor Sign In"}</span>
+            <button type="button" className="hero-summary-link" onClick={() => go(user ? "classroom" : "login")}>
+              <span><Icon name="clock" size={16} /> {user ? "Open Classroom" : "Student & Instructor Sign In"}</span>
               <Icon name="arrow" size={15} />
             </button>
           </div>
@@ -555,17 +676,45 @@ function HomePage({ go, courses, user }) {
   );
 }
 
-function CoursesPage({ courses, allCourses, query, setQuery, category, setCategory, onEnroll, busy, user, go, enrolledIds, onDetails, savedCourses, onToggleSaved }) {
+function CoursesPage({ courses, allCourses, query, setQuery, category, setCategory, onEnroll, busy, user, go, enrolledIds, onDetails, savedCourses, onToggleSaved, notify, onCourseCreated }) {
+  const [showCreate, setShowCreate] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [courseForm, setCourseForm] = useState({ code: "", title: "", description: "", category: "Development", level: "Beginner", credits: 3, capacity: 30 });
+  const canCreate = user?.role === "instructor" || user?.role === "admin";
+
+  async function handleCreateCourse(event) {
+    event.preventDefault();
+    setCreating(true);
+    try {
+      await api("/courses", { method: "POST", body: JSON.stringify(courseForm) });
+      notify?.("Course published to catalog.");
+      setShowCreate(false);
+      setCourseForm({ code: "", title: "", description: "", category: "Development", level: "Beginner", credits: 3, capacity: 30 });
+      await onCourseCreated?.();
+    } catch (error) {
+      notify?.(error.message);
+    } finally {
+      setCreating(false);
+    }
+  }
+
   return (
     <section className="catalog-page page-width">
       <div className="catalog-intro">
-        <h1>Course <span>Catalog</span></h1>
-        <p>Browse available courses by code, title, or department.</p>
+        <h1>Course <span>Catalog</span></h1>
+
+        <p>Browse available courses by code, title, or department.</p>
+
         <div className="catalog-stats"><span><strong>{allCourses.length.toString().padStart(2, "0")}</strong> available courses</span><i /><span><strong>04</strong> departments</span></div>
       </div>
       <div className="catalog-toolbar">
         <div className="search-wrap"><Icon name="search" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search courses, skills, or topics..." aria-label="Search courses" /><kbd>⌘ K</kbd></div>
         <span className="result-count">{courses.length} {courses.length === 1 ? "course" : "courses"}</span>
+        {canCreate && (
+          <button type="button" className="button button-primary" onClick={() => setShowCreate(true)}>
+            <Icon name="plus" size={17} /> Create a course
+          </button>
+        )}
       </div>
       <div className="category-pills" role="group" aria-label="Filter courses by category">
         {categories.map((item) => <button key={item} className={category === item ? "category-pill selected" : "category-pill"} onClick={() => setCategory(item)}>{item}</button>)}
@@ -573,7 +722,28 @@ function CoursesPage({ courses, allCourses, query, setQuery, category, setCatego
       {courses.length > 0 ? (
         <div className="course-grid">{courses.map((course) => <CourseCard key={course.id} course={course} onEnroll={onEnroll} busy={busy} user={user} go={go} enrolled={enrolledIds?.has(course.id)} onDetails={onDetails} saved={savedCourses.some((saved) => saved.id === course.id)} onToggleSaved={onToggleSaved} />)}</div>
       ) : <div className="empty-state"><span className="empty-icon"><Icon name="search" size={24} /></span><h3>No courses found</h3><p>Try a different search or choose another category.</p><button className="button button-outline" onClick={() => { setQuery(""); setCategory("All"); }}>Clear filters</button></div>}
-      
+
+      {showCreate && (
+        <div className="modal-backdrop" onClick={() => setShowCreate(false)}>
+          <form className="modal-card" onSubmit={handleCreateCourse} onClick={(event) => event.stopPropagation()}>
+            <button type="button" className="modal-close" onClick={() => setShowCreate(false)}><Icon name="close" /></button>
+            <span className="modal-kicker">Course catalog</span>
+            <h2>Create a course</h2>
+            <div className="form-grid-2">
+              <label>Course code<input required placeholder="CSE310" value={courseForm.code} onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} /></label>
+              <label>Category<select value={courseForm.category} onChange={(e) => setCourseForm({ ...courseForm, category: e.target.value })}><option>Development</option><option>Data & AI</option><option>Design</option><option>Business</option></select></label>
+            </div>
+            <label>Course title<input required placeholder="Distributed Systems" value={courseForm.title} onChange={(e) => setCourseForm({ ...courseForm, title: e.target.value })} /></label>
+            <div className="form-grid-2">
+              <label>Level<select value={courseForm.level} onChange={(e) => setCourseForm({ ...courseForm, level: e.target.value })}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label>
+              <label>Credits<input type="number" min="1" max="6" required value={courseForm.credits} onChange={(e) => setCourseForm({ ...courseForm, credits: Number(e.target.value) })} /></label>
+            </div>
+            <label>Capacity<input type="number" min="1" max="500" required value={courseForm.capacity} onChange={(e) => setCourseForm({ ...courseForm, capacity: Number(e.target.value) })} /></label>
+            <label>Description<textarea required rows={3} placeholder="What will students learn?" value={courseForm.description} onChange={(e) => setCourseForm({ ...courseForm, description: e.target.value })} /></label>
+            <button className="button button-primary button-large" disabled={creating}>{creating ? "Publishing…" : "Publish course"} <Icon name="arrow" size={16} /></button>
+          </form>
+        </div>
+      )}
     </section>
   );
 }
@@ -582,7 +752,8 @@ function SavedCoursesPage({ courses, user, go, onEnroll, busy, onDetails, onTogg
   return (
     <section className="catalog-page page-width">
       <div className="catalog-intro">
-        <h1>Saved <span>Courses</span></h1>
+        <h1>Saved <span>Courses</span></h1>
+
         <p>Courses you bookmarked for enrollment.</p>
       </div>
       {courses.length ? (
@@ -603,7 +774,7 @@ function CourseCard({ course, onEnroll, busy, user, go, compact = false, enrolle
   else if (user) label = "Open workspace";
   const handleClick = () => {
     if (!user) return onEnroll(course.id);
-    if (user.role !== "student" || enrolled) return go?.("dashboard");
+    if (user.role !== "student" || enrolled) return go?.("classroom");
     onEnroll(course.id);
   };
   const palettes = { "Development": "card-lilac", "Data & AI": "card-blue", "Design": "card-peach", "Business": "card-green" };
@@ -662,15 +833,15 @@ function AuthPage({ mode, onSubmit, busy, go }) {
   );
 }
 
-function Dashboard({ user, data, onRefresh, notify, go, onDrop, onDetails }) {
+function Dashboard({ user, data, onRefresh, notify, go, onDrop, onDetails, onOpenClassroom }) {
   if (!data) return <section className="dashboard-page page-width"><div className="loading-card">Loading workspace…</div></section>;
   const firstName = user.name.split(" ")[0];
-  if (user.role === "student") return <StudentDashboard user={user} firstName={firstName} data={data} onRefresh={onRefresh} notify={notify} go={go} onDrop={onDrop} onDetails={onDetails} />;
+  if (user.role === "student") return <StudentDashboard user={user} firstName={firstName} data={data} onRefresh={onRefresh} notify={notify} go={go} onDrop={onDrop} onDetails={onDetails} onOpenClassroom={onOpenClassroom} />;
   if (user.role === "admin") return <AdminDashboard user={user} firstName={firstName} data={data} go={go} notify={notify} onRefresh={onRefresh} />;
-  return <InstructorDashboard user={user} firstName={firstName} data={data} onRefresh={onRefresh} notify={notify} go={go} />;
+  return <InstructorDashboard user={user} firstName={firstName} data={data} onRefresh={onRefresh} notify={notify} go={go} onOpenClassroom={onOpenClassroom} />;
 }
 
-function StudentDashboard({ user, firstName, data, onRefresh, notify, go, onDrop, onDetails }) {
+function StudentDashboard({ user, firstName, data, onRefresh, notify, go, onDrop, onDetails, onOpenClassroom }) {
   const confirm = useConfirm();
   const [selectedAssignment, setSelectedAssignment] = useState(null);
   const [submission, setSubmission] = useState("");
@@ -716,7 +887,7 @@ function StudentDashboard({ user, firstName, data, onRefresh, notify, go, onDrop
       </div>
       <div className="dashboard-columns">
         <section className="dashboard-panel"><div className="panel-heading"><div><h2>My courses</h2></div><button className="text-link" onClick={() => go("courses")}>Explore more <Icon name="arrow" size={15} /></button></div>
-          {data.courses.length ? <div className="my-course-list">{data.courses.map((course, index) => <div className="my-course-row" key={course.id}><div className={`my-course-index index-${index % 3}`}><Icon name="book" size={18} /></div><div className="my-course-info"><strong>{course.title}</strong><span>{course.code} · {course.instructor_name} · {course.credits} credits</span></div><span className="row-badge">{course.assignment_count} tasks</span><div className="row-actions"><button className="text-link" onClick={() => onDetails(course)}>Details</button><button className="text-link danger-link" onClick={() => onDrop(course.id)}>Drop</button></div></div>)}</div> : <EmptyPanel title="No enrolled courses." action="Explore courses" onClick={() => go("courses")} />}
+          {data.courses.length ? <div className="my-course-list">{data.courses.map((course, index) => <div className="my-course-row" key={course.id}><div className={`my-course-index index-${index % 3}`}><Icon name="book" size={18} /></div><div className="my-course-info"><strong>{course.title}</strong><span>{course.code} · {course.instructor_name} · {course.credits} credits</span></div><span className="row-badge">{course.assignment_count} tasks</span><div className="row-actions"><button className="text-link" onClick={() => onOpenClassroom?.(course.id)}>Classroom</button><button className="text-link" onClick={() => onDetails(course)}>Details</button><button className="text-link danger-link" onClick={() => onDrop(course.id)}>Drop</button></div></div>)}</div> : <EmptyPanel title="No enrolled courses." action="Explore courses" onClick={() => go("courses")} />}
         </section>
         <section className="dashboard-panel"><div className="panel-heading"><div><h2>Upcoming work</h2></div><Icon name="clock" size={18} /></div>
           {data.assignments.length ? <div className="assignment-list">{data.assignments.map((item) => <div className="assignment-row" key={item.id}><span className="assignment-date"><strong>{new Date(item.due_date).toLocaleDateString("en", { day: "2-digit" })}</strong><small>{new Date(item.due_date).toLocaleDateString("en", { month: "short" })}</small></span><div className="assignment-info"><strong>{item.title}</strong><span>{item.course_title} · {item.max_points} points</span></div><div className="assignment-action">{item.grade !== null ? <span className="status-pill status-done">Graded · {item.grade}</span> : item.submitted_at ? <div className="submission-status"><span className="status-pill status-done">Submitted</span><button type="button" className="text-link danger-link" disabled={busy} onClick={() => withdrawSubmission(item)}>Unsubmit</button></div> : <button className="text-link" onClick={() => setSelectedAssignment(item)}>Submit <Icon name="arrow" size={14} /></button>}</div></div>)}</div> : <EmptyPanel title="No upcoming assignments." description="New assignments will show up here." />}
@@ -728,7 +899,7 @@ function StudentDashboard({ user, firstName, data, onRefresh, notify, go, onDrop
   );
 }
 
-function InstructorDashboard({ user, firstName, data, onRefresh, notify, go }) {
+function InstructorDashboard({ user, firstName, data, onRefresh, notify, go, onOpenClassroom }) {
   const [showCourseForm, setShowCourseForm] = useState(false);
   const [assignmentCourse, setAssignmentCourse] = useState(null);
   const [reviewCourse, setReviewCourse] = useState(null);
@@ -785,7 +956,7 @@ function InstructorDashboard({ user, firstName, data, onRefresh, notify, go }) {
       <div className="dashboard-stats"><StatCard label="Courses you teach" value={data.courses.length} icon="book" tint="stat-lilac" /><StatCard label="Unique learners" value={data.learner_count} icon="users" tint="stat-green" /><StatCard label="Active assignments" value={data.assignments.length} icon="clock" tint="stat-peach" /></div>
       <div className="dashboard-columns instructor-columns">
         <section className="dashboard-panel"><div className="panel-heading"><div><h2>Courses</h2></div><span className="row-badge">{data.courses.length} total</span></div>
-          {data.courses.length ? <div className="my-course-list">{data.courses.map((course, index) => <div className="my-course-row instructor-row" key={course.id}><div className={`my-course-index index-${index % 3}`}><Icon name="book" size={18} /></div><div className="my-course-info"><strong>{course.title}</strong><span>{course.code} · {course.enrolled_count} learners</span></div><div className="row-actions"><button className="text-link" onClick={() => setManageCourse(course)}>Manage</button><button className="text-link" onClick={() => reviewWork(course)}>Review work</button><button className="text-link" onClick={() => setAssignmentCourse(course)}>New assignment <Icon name="plus" size={14} /></button></div></div>)}</div> : <EmptyPanel title="Ready to teach something?" action="Create a course" onClick={() => setShowCourseForm(true)} />}
+          {data.courses.length ? <div className="my-course-list">{data.courses.map((course, index) => <div className="my-course-row instructor-row" key={course.id}><div className={`my-course-index index-${index % 3}`}><Icon name="book" size={18} /></div><div className="my-course-info"><strong>{course.title}</strong><span>{course.code} · {course.enrolled_count} learners</span></div><div className="row-actions"><button className="text-link" onClick={() => onOpenClassroom?.(course.id)}>Classroom</button><button className="text-link" onClick={() => setManageCourse(course)}>Manage</button><button className="text-link" onClick={() => reviewWork(course)}>Review work</button><button className="text-link" onClick={() => setAssignmentCourse(course)}>New assignment <Icon name="plus" size={14} /></button></div></div>)}</div> : <EmptyPanel title="Ready to teach something?" action="Create a course" onClick={() => setShowCourseForm(true)} />}
         </section>
         <section className="dashboard-panel"><div className="panel-heading"><div><h2>Assignments</h2></div><Icon name="clock" size={18} /></div>
           {data.assignments.length ? <div className="assignment-list">{data.assignments.map((item) => <button type="button" className="assignment-row assignment-review-row" key={item.id} onClick={() => reviewWork({ id: item.course_id, code: item.code, title: item.course_title }, item)} disabled={busy} aria-label={`Review ${item.title}, ${item.submission_count} turned in`}><span className="assignment-date"><strong>{new Date(item.due_date).toLocaleDateString("en", { day: "2-digit" })}</strong><small>{new Date(item.due_date).toLocaleDateString("en", { month: "short" })}</small></span><span className="assignment-info"><strong>{item.title}</strong><span>{item.course_title}</span></span><span className="assignment-review-action"><span className="status-pill">{item.submission_count} turned in</span><span className="assignment-review-link">Review <Icon name="arrow" size={13} /></span></span></button>)}</div> : <EmptyPanel title="No assignments just yet." description="Create one from any of your courses." />}
@@ -1233,8 +1404,9 @@ function NotificationsMenu({ notify }) {
 
   return (
     <div className="notification-menu">
-      <button type="button" className={`notification-trigger ${open ? "active" : ""}`} aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`} aria-expanded={open} onClick={() => { setOpen((value) => !value); loadNotifications(); }}>
-        <Icon name="bell" size={18} />
+      <button type="button" className={`sidebar-link notification-trigger ${open ? "active" : ""}`} aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`} aria-expanded={open} title="Notifications" onClick={() => { setOpen((value) => !value); loadNotifications(); }}>
+        <span className="sidebar-link-icon"><Icon name="bell" size={18} /></span>
+        <span className="sidebar-link-label">Notifications</span>
         {unreadCount > 0 && <span className="notification-count">{unreadCount > 99 ? "99+" : unreadCount}</span>}
       </button>
       {open && <section className="notification-popover" aria-label="Notifications">
@@ -1367,6 +1539,708 @@ function StatCard({ label, value, icon, tint }) {
 
 function EmptyPanel({ title, description, action, onClick }) {
   return <div className="empty-panel"><span className="empty-icon"><Icon name="book" size={20} /></span><strong>{title}</strong>{description && <p>{description}</p>}{action && <button className="text-link" onClick={onClick}>{action} <Icon name="arrow" size={14} /></button>}</div>;
+}
+
+function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, notify, go, onRefreshDashboard }) {
+  const confirm = useConfirm();
+  const activeId = selectedCourseId || courses[0]?.id || null;
+  const [tab, setTab] = useState("stream");
+  const [ws, setWs] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  // Stream state
+  const [annTitle, setAnnTitle] = useState("");
+  const [annBody, setAnnBody] = useState("");
+  const [commentDrafts, setCommentDrafts] = useState({});
+
+  // Classwork state
+  const [createKind, setCreateKind] = useState(null); // "assignment" | "material" | null
+  const [expandedId, setExpandedId] = useState(null);
+  const [hwForm, setHwForm] = useState({ title: "", description: "", dueDate: "", maxPoints: 100, topic: "General" });
+  const [matForm, setMatForm] = useState({ title: "", description: "", resourceUrl: "", topic: "General" });
+  const [subText, setSubText] = useState("");
+  const [subFile, setSubFile] = useState(null);
+
+  // Instructor submissions / gradebook state
+  const [allSubmissions, setAllSubmissions] = useState([]);
+  const [gradeDrafts, setGradeDrafts] = useState({});
+  const [previewFile, setPreviewFile] = useState(null);
+
+  const loadWorkspace = useCallback(async () => {
+    if (!activeId) { setWs(null); return; }
+    setLoading(true);
+    try {
+      const data = await api(`/courses/${activeId}/workspace`);
+      setWs(data);
+      if (data.canManage) {
+        const subRes = await api(`/courses/${activeId}/submissions`);
+        setAllSubmissions(subRes.submissions || []);
+      } else {
+        setAllSubmissions([]);
+      }
+    } catch (error) {
+      notify(error.message);
+      setWs(null);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeId, notify]);
+
+  useEffect(() => { loadWorkspace(); }, [loadWorkspace]);
+
+  if (!courses.length) {
+    return (
+      <section className="page-width classroom-page">
+        <EmptyPanel
+          title={user.role === "student" ? "No enrolled classes yet." : "No classes assigned yet."}
+          description={user.role === "student" ? "Enroll in a course from the catalog to open its Classroom workspace." : "Create a course from your Workspace to start teaching."}
+          action={user.role === "student" ? "Browse courses" : "Go to Workspace"}
+          onClick={() => go("courses")}
+        />
+      </section>
+    );
+  }
+
+  async function postAnnouncement(event) {
+    event.preventDefault();
+    if (!annTitle.trim() || !annBody.trim()) return;
+    setBusy(true);
+    try {
+      await api(`/courses/${activeId}/announcements`, {
+        method: "POST",
+        body: JSON.stringify({ title: annTitle.trim(), body: annBody.trim() }),
+      });
+      setAnnTitle("");
+      setAnnBody("");
+      notify("Announcement posted to Stream.");
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteAnnouncement(id) {
+    const ok = await confirm({ title: "Delete announcement?", message: "This removes the post and its class comments.", confirmLabel: "Delete", tone: "danger" });
+    if (!ok) return;
+    try {
+      await api(`/announcements/${id}`, { method: "DELETE" });
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+  }
+
+  async function postComment(announcementId, event) {
+    event.preventDefault();
+    const text = (commentDrafts[announcementId] || "").trim();
+    if (!text) return;
+    setBusy(true);
+    try {
+      await api(`/announcements/${announcementId}/comments`, {
+        method: "POST",
+        body: JSON.stringify({ body: text }),
+      });
+      setCommentDrafts((prev) => ({ ...prev, [announcementId]: "" }));
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteComment(commentId) {
+    try {
+      await api(`/announcement-comments/${commentId}`, { method: "DELETE" });
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+  }
+
+  async function createAssignment(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/courses/${activeId}/assignments`, {
+        method: "POST",
+        body: JSON.stringify(hwForm),
+      });
+      setHwForm({ title: "", description: "", dueDate: "", maxPoints: 100, topic: "General" });
+      setCreateKind(null);
+      notify("Assignment published to Classwork.");
+      await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteAssignment(id) {
+    const ok = await confirm({ title: "Delete assignment?", message: "All student submissions for this assignment will be removed.", confirmLabel: "Delete", tone: "danger" });
+    if (!ok) return;
+    try {
+      await api(`/assignments/${id}`, { method: "DELETE" });
+      await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
+    } catch (error) { notify(error.message); }
+  }
+
+  async function createMaterial(event) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      await api(`/courses/${activeId}/materials`, {
+        method: "POST",
+        body: JSON.stringify(matForm),
+      });
+      setMatForm({ title: "", description: "", resourceUrl: "", topic: "General" });
+      setCreateKind(null);
+      notify("Material added to Classwork.");
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteMaterial(id) {
+    try {
+      await api(`/materials/${id}`, { method: "DELETE" });
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+  }
+
+  async function submitAssignment(assignmentId, event) {
+    event.preventDefault();
+    if (subText.trim().length < 5 && !subFile) {
+      notify("Write at least 5 characters or attach a file.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const body = new FormData();
+      body.append("content", subText);
+      if (subFile) body.append("file", subFile);
+      await api(`/assignments/${assignmentId}/submissions`, { method: "POST", body });
+      setSubText("");
+      setSubFile(null);
+      notify("Work turned in.");
+      await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function unsubmitAssignment(assignmentId) {
+    const ok = await confirm({ title: "Unsubmit work?", message: "Your current submission will be withdrawn so you can resubmit.", confirmLabel: "Unsubmit", tone: "danger" });
+    if (!ok) return;
+    setBusy(true);
+    try {
+      await api(`/assignments/${assignmentId}/submissions`, { method: "DELETE" });
+      notify("Submission withdrawn.");
+      await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function saveGrade(submissionId, grade, feedback) {
+    setBusy(true);
+    try {
+      await api(`/submissions/${submissionId}/grade`, {
+        method: "PATCH",
+        body: JSON.stringify({ grade: Number(grade), feedback: feedback || "" }),
+      });
+      notify("Grade saved.");
+      await loadWorkspace();
+    } catch (error) { notify(error.message); }
+    finally { setBusy(false); }
+  }
+
+  async function removeStudent(studentId, studentName) {
+    const ok = await confirm({ title: `Remove ${studentName}?`, message: "They will be unenrolled from this class.", confirmLabel: "Remove", tone: "danger" });
+    if (!ok) return;
+    try {
+      await api(`/courses/${activeId}/roster/${studentId}`, { method: "DELETE" });
+      notify(`${studentName} removed from class.`);
+      await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
+    } catch (error) { notify(error.message); }
+  }
+
+  const topics = useMemo(() => {
+    if (!ws) return [];
+    const set = new Set(["General"]);
+    ws.assignments.forEach((a) => set.add(a.topic || "General"));
+    ws.materials.forEach((m) => set.add(m.topic || "General"));
+    return Array.from(set);
+  }, [ws]);
+
+  return (
+    <section className="page-width classroom-page">
+      <div className="classroom-topbar">
+        <div className="classroom-switcher">
+          <label htmlFor="classroom-course-select">Class</label>
+          <select
+            id="classroom-course-select"
+            value={activeId || ""}
+            onChange={(e) => onSelectCourse(Number(e.target.value))}
+          >
+            {courses.map((c) => (
+              <option key={c.id} value={c.id}>{c.code} — {c.title}</option>
+            ))}
+          </select>
+        </div>
+        <nav className="classroom-tabs" aria-label="Classroom sections">
+          {[
+            { id: "stream", label: "Stream" },
+            { id: "classwork", label: "Classwork" },
+            { id: "people", label: "People" },
+            { id: "grades", label: "Grades" },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              className={`classroom-tab ${tab === t.id ? "active" : ""}`}
+              onClick={() => setTab(t.id)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </div>
+
+      {loading && !ws ? (
+        <div className="loading-card">Loading classroom…</div>
+      ) : ws && (
+        <>
+          <header className="classroom-banner">
+            <div className="classroom-banner-main">
+              <span className="classroom-code">{ws.course.code} · {ws.course.category}</span>
+              <h1>{ws.course.title}</h1>
+              <p>Instructor: {ws.instructor?.name || ws.course.instructor_name} · {ws.course.level} · {ws.course.credits} credits</p>
+            </div>
+            <div className="classroom-banner-meta">
+              <div><strong>{ws.classmates.length}</strong><span>Students</span></div>
+              <div><strong>{ws.assignments.length}</strong><span>Assignments</span></div>
+              <div><strong>{ws.materials.length}</strong><span>Materials</span></div>
+              {ws.canManage && (
+                <div><strong>{allSubmissions.filter((s) => s.grade === null).length}</strong><span>To grade</span></div>
+              )}
+            </div>
+          </header>
+
+          {tab === "stream" && (
+            <div className={`classroom-stream-grid ${ws.canManage ? "is-single" : ""}`}>
+              {!ws.canManage && (
+                <aside className="classroom-upcoming card-panel">
+                  <h3>Upcoming</h3>
+                  {ws.assignments.filter((a) => !a.my_submission).length ? (
+                    <ul className="upcoming-list">
+                      {ws.assignments.filter((a) => !a.my_submission).slice(0, 4).map((a) => (
+                        <li key={a.id}>
+                          <button type="button" className="text-link" onClick={() => { setTab("classwork"); setExpandedId(a.id); }}>
+                            {a.title}
+                          </button>
+                          <small>Due {new Date(a.due_date).toLocaleDateString()}</small>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : <p className="muted-copy">Woohoo, no work due soon.</p>}
+                </aside>
+              )}
+
+              <div className="classroom-stream-main">
+                {ws.canManage && (
+                  <form className="card-panel stream-composer" onSubmit={postAnnouncement}>
+                    <input
+                      type="text"
+                      placeholder="Announcement title…"
+                      value={annTitle}
+                      onChange={(e) => setAnnTitle(e.target.value)}
+                      required
+                    />
+                    <textarea
+                      placeholder="Announce something to your class…"
+                      value={annBody}
+                      onChange={(e) => setAnnBody(e.target.value)}
+                      rows={3}
+                      required
+                    />
+                    <div className="composer-actions">
+                      <button type="submit" className="button button-primary" disabled={busy}>Post to Stream</button>
+                    </div>
+                  </form>
+                )}
+
+                {ws.stream.length ? ws.stream.map((post) => (
+                  <article className="card-panel stream-post" key={post.id}>
+                    <div className="stream-post-head">
+                      <div className="avatar">{post.author_name.slice(0, 2).toUpperCase()}</div>
+                      <div>
+                        <strong>{post.author_name}</strong>
+                        <small>{new Date(post.created_at).toLocaleString()}</small>
+                      </div>
+                      {ws.canManage && (
+                        <button type="button" className="icon-button" onClick={() => deleteAnnouncement(post.id)} aria-label="Delete announcement">
+                          <Icon name="close" size={15} />
+                        </button>
+                      )}
+                    </div>
+                    <h4>{post.title}</h4>
+                    <p className="stream-post-body">{post.body}</p>
+
+                    <div className="stream-comments">
+                      {post.comments.map((c) => (
+                        <div className="stream-comment" key={c.id}>
+                          <div className="avatar">{c.author_name.slice(0, 2).toUpperCase()}</div>
+                          <div className="stream-comment-body">
+                            <div className="stream-comment-meta">
+                              <strong>{c.author_name}</strong>
+                              <small>{new Date(c.created_at).toLocaleString()}</small>
+                              {(c.user_id === user.id || ws.canManage) && (
+                                <button type="button" className="text-link danger-link" onClick={() => deleteComment(c.id)}>Delete</button>
+                              )}
+                            </div>
+                            <p>{c.body}</p>
+                          </div>
+                        </div>
+                      ))}
+                      <form className="stream-comment-form" onSubmit={(e) => postComment(post.id, e)}>
+                        <input
+                          type="text"
+                          placeholder="Add class comment…"
+                          value={commentDrafts[post.id] || ""}
+                          onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))}
+                        />
+                        <button type="submit" className="button button-soft" disabled={busy}>Send</button>
+                      </form>
+                    </div>
+                  </article>
+                )) : (
+                  <EmptyPanel title="No announcements yet." description="Class updates and discussions will appear here." />
+                )}
+              </div>
+            </div>
+          )}
+
+          {tab === "classwork" && (
+            <div className="classroom-classwork">
+              {ws.canManage && (
+                <div className="classwork-toolbar">
+                  <button type="button" className="button button-primary" onClick={() => setCreateKind(createKind === "assignment" ? null : "assignment")}>
+                    <Icon name="plus" size={16} /> Create Assignment
+                  </button>
+                  <button type="button" className="button button-soft" onClick={() => setCreateKind(createKind === "material" ? null : "material")}>
+                    <Icon name="plus" size={16} /> Add Material
+                  </button>
+                </div>
+              )}
+
+              {createKind === "assignment" && ws.canManage && (
+                <form className="card-panel classwork-form" onSubmit={createAssignment}>
+                  <h3>New Assignment</h3>
+                  <div className="form-grid-2">
+                    <label>Title<input required value={hwForm.title} onChange={(e) => setHwForm({ ...hwForm, title: e.target.value })} /></label>
+                    <label>Topic<input value={hwForm.topic} onChange={(e) => setHwForm({ ...hwForm, topic: e.target.value })} placeholder="General" /></label>
+                    <label>Due date<input type="datetime-local" required value={hwForm.dueDate} onChange={(e) => setHwForm({ ...hwForm, dueDate: e.target.value })} /></label>
+                    <label>Points<input type="number" min="1" max="1000" required value={hwForm.maxPoints} onChange={(e) => setHwForm({ ...hwForm, maxPoints: e.target.value })} /></label>
+                  </div>
+                  <label>Instructions<textarea required rows={3} value={hwForm.description} onChange={(e) => setHwForm({ ...hwForm, description: e.target.value })} /></label>
+                  <div className="composer-actions">
+                    <button type="button" className="button button-soft" onClick={() => setCreateKind(null)}>Cancel</button>
+                    <button type="submit" className="button button-primary" disabled={busy}>Assign</button>
+                  </div>
+                </form>
+              )}
+
+              {createKind === "material" && ws.canManage && (
+                <form className="card-panel classwork-form" onSubmit={createMaterial}>
+                  <h3>New Course Material</h3>
+                  <div className="form-grid-2">
+                    <label>Title<input required value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} /></label>
+                    <label>Topic<input value={matForm.topic} onChange={(e) => setMatForm({ ...matForm, topic: e.target.value })} placeholder="General" /></label>
+                  </div>
+                  <label>Resource URL (optional)<input type="url" placeholder="https://…" value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} /></label>
+                  <label>Description<textarea rows={2} value={matForm.description} onChange={(e) => setMatForm({ ...matForm, description: e.target.value })} /></label>
+                  <div className="composer-actions">
+                    <button type="button" className="button button-soft" onClick={() => setCreateKind(null)}>Cancel</button>
+                    <button type="submit" className="button button-primary" disabled={busy}>Post Material</button>
+                  </div>
+                </form>
+              )}
+
+              {topics.map((topic) => {
+                const topicAssignments = ws.assignments.filter((a) => (a.topic || "General") === topic);
+                const topicMaterials = ws.materials.filter((m) => (m.topic || "General") === topic);
+                if (!topicAssignments.length && !topicMaterials.length) return null;
+                return (
+                  <section className="topic-section" key={topic}>
+                    <h2 className="topic-heading">{topic}</h2>
+
+                    {topicMaterials.map((m) => (
+                      <div className="card-panel classwork-item material-item" key={`mat-${m.id}`}>
+                        <div className="classwork-item-head">
+                          <span className="classwork-icon"><Icon name="book" size={16} /></span>
+                          <div className="classwork-item-title">
+                            <strong>{m.title}</strong>
+                            <small>Material · Posted {new Date(m.created_at).toLocaleDateString()}</small>
+                          </div>
+                          <div className="row-actions">
+                            {m.resource_url && (
+                              <a className="text-link" href={m.resource_url} target="_blank" rel="noreferrer">Open link</a>
+                            )}
+                            {ws.canManage && (
+                              <button type="button" className="text-link danger-link" onClick={() => deleteMaterial(m.id)}>Delete</button>
+                            )}
+                          </div>
+                        </div>
+                        {m.description && <p className="classwork-desc">{m.description}</p>}
+                      </div>
+                    ))}
+
+                    {topicAssignments.map((a) => {
+                      const isOpen = expandedId === a.id;
+                      const mySub = a.my_submission;
+                      const subsForAssignment = allSubmissions.filter((s) => s.assignment_id === a.id);
+                      return (
+                        <div className="card-panel classwork-item" key={`hw-${a.id}`}>
+                          <button type="button" className="classwork-item-head classwork-toggle" onClick={() => setExpandedId(isOpen ? null : a.id)}>
+                            <span className="classwork-icon"><Icon name="layers" size={16} /></span>
+                            <div className="classwork-item-title">
+                              <strong>{a.title}</strong>
+                              <small>Due {new Date(a.due_date).toLocaleDateString()} · {a.max_points} pts</small>
+                            </div>
+                            <div className="classwork-item-status">
+                              {ws.canManage ? (
+                                <span className="status-pill">{a.submission_count} turned in · {a.graded_count} graded</span>
+                              ) : mySub?.grade !== null && mySub?.grade !== undefined ? (
+                                <span className="status-pill status-done">Graded {mySub.grade}/{a.max_points}</span>
+                              ) : mySub ? (
+                                <span className="status-pill status-done">Turned in</span>
+                              ) : (
+                                <span className="status-pill">Assigned</span>
+                              )}
+                            </div>
+                          </button>
+
+                          {isOpen && (
+                            <div className="classwork-body">
+                              <p className="classwork-desc">{a.description}</p>
+                              {ws.canManage ? (
+                                <div className="instructor-sub-panel">
+                                  <div className="instructor-sub-head">
+                                    <strong>Student Submissions ({subsForAssignment.length})</strong>
+                                    <button type="button" className="text-link danger-link" onClick={() => deleteAssignment(a.id)}>Delete assignment</button>
+                                  </div>
+                                  {subsForAssignment.length ? subsForAssignment.map((s) => {
+                                    const draft = gradeDrafts[s.id] || { grade: s.grade ?? "", feedback: s.feedback || "" };
+                                    return (
+                                      <div className="sub-grade-row" key={s.id}>
+                                        <div className="sub-grade-info">
+                                          <strong>{s.student_name}</strong>
+                                          <small>{new Date(s.submitted_at).toLocaleString()}</small>
+                                          {s.content && <p>{s.content}</p>}
+                                          {s.file_name && (
+                                            <button type="button" className="text-link" onClick={() => setPreviewFile({ id: s.id, name: s.file_name })}>
+                                              View {s.file_name}
+                                            </button>
+                                          )}
+                                        </div>
+                                        <div className="sub-grade-inputs">
+                                          <input
+                                            type="number"
+                                            min="0"
+                                            max={a.max_points}
+                                            placeholder={`/${a.max_points}`}
+                                            value={draft.grade}
+                                            onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [s.id]: { ...draft, grade: e.target.value } }))}
+                                          />
+                                          <input
+                                            type="text"
+                                            placeholder="Feedback…"
+                                            value={draft.feedback}
+                                            onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [s.id]: { ...draft, feedback: e.target.value } }))}
+                                          />
+                                          <button type="button" className="button button-primary" disabled={busy} onClick={() => saveGrade(s.id, draft.grade, draft.feedback)}>
+                                            Save
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  }) : <p className="muted-copy">No submissions yet.</p>}
+                                </div>
+                              ) : (
+                                <div className="student-sub-panel">
+                                  {mySub ? (
+                                    <div className="my-sub-box">
+                                      <p><strong>Your work:</strong> {mySub.content || "(File attached)"}</p>
+                                      {mySub.file_name && (
+                                        <a className="text-link" href={`/api/submissions/${mySub.id}/file`} target="_blank" rel="noreferrer">
+                                          {mySub.file_name}
+                                        </a>
+                                      )}
+                                      {mySub.feedback && <p className="sub-feedback"><strong>Feedback:</strong> {mySub.feedback}</p>}
+                                      {mySub.grade === null && (
+                                        <button type="button" className="text-link danger-link" disabled={busy} onClick={() => unsubmitAssignment(a.id)}>
+                                          Unsubmit
+                                        </button>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <form className="inline-sub-form" onSubmit={(e) => submitAssignment(a.id, e)}>
+                                      <textarea
+                                        rows={3}
+                                        placeholder="Write your response or paste a link…"
+                                        value={subText}
+                                        onChange={(e) => setSubText(e.target.value)}
+                                      />
+                                      <div className="inline-sub-actions">
+                                        <input type="file" onChange={(e) => setSubFile(e.target.files?.[0] || null)} />
+                                        <button type="submit" className="button button-primary" disabled={busy}>Turn in</button>
+                                      </div>
+                                    </form>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </section>
+                );
+              })}
+
+              {!ws.assignments.length && !ws.materials.length && (
+                <EmptyPanel title="No classwork yet." description="Assignments and materials posted for this class will appear here." />
+              )}
+            </div>
+          )}
+
+          {tab === "people" && (
+            <div className="classroom-people">
+              <section className="card-panel">
+                <h2>Teachers</h2>
+                {ws.instructor && (
+                  <div className="classroom-person-row">
+                    <div className="avatar">{ws.instructor.name.slice(0, 2).toUpperCase()}</div>
+                    <div>
+                      <strong>{ws.instructor.name}</strong>
+                      <small>{ws.instructor.email}</small>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <section className="card-panel">
+                <div className="panel-heading">
+                  <h2>Students</h2>
+                  <span className="row-badge">{ws.classmates.length}</span>
+                </div>
+                {ws.classmates.length ? ws.classmates.map((student) => (
+                  <div className="classroom-person-row" key={student.id}>
+                    <div className="avatar">{student.name.slice(0, 2).toUpperCase()}</div>
+                    <div className="classroom-person-info">
+                      <strong>{student.name}</strong>
+                      <small>{student.email}</small>
+                    </div>
+                    {ws.canManage && (
+                      <button type="button" className="text-link danger-link" onClick={() => removeStudent(student.id, student.name)}>
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                )) : <p className="muted-copy">No students enrolled yet.</p>}
+              </section>
+            </div>
+          )}
+
+          {tab === "grades" && (
+            <div className="classroom-grades card-panel">
+              {ws.canManage ? (
+                <>
+                  <h2>Gradebook</h2>
+                  {ws.classmates.length && ws.assignments.length ? (
+                    <div className="gradebook-scroll">
+                      <table className="gradebook-table">
+                        <thead>
+                          <tr>
+                            <th>Student</th>
+                            {ws.assignments.map((a) => (
+                              <th key={a.id}>{a.title}<small>/{a.max_points}</small></th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {ws.classmates.map((st) => (
+                            <tr key={st.id}>
+                              <td><strong>{st.name}</strong></td>
+                              {ws.assignments.map((a) => {
+                                const sub = allSubmissions.find((s) => s.assignment_id === a.id && s.student_id === st.id);
+                                return (
+                                  <td key={a.id}>
+                                    {sub?.grade !== null && sub?.grade !== undefined
+                                      ? <span className="status-pill status-done">{sub.grade}</span>
+                                      : sub
+                                      ? <span className="status-pill">Turned in</span>
+                                      : <span className="muted-copy">—</span>}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <p className="muted-copy">Gradebook will populate once students and assignments exist.</p>}
+                </>
+              ) : (
+                <>
+                  <h2>Your Grades</h2>
+                  {ws.assignments.length ? (
+                    <table className="gradebook-table">
+                      <thead>
+                        <tr>
+                          <th>Assignment</th>
+                          <th>Due</th>
+                          <th>Status</th>
+                          <th>Score</th>
+                          <th>Feedback</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ws.assignments.map((a) => {
+                          const s = a.my_submission;
+                          return (
+                            <tr key={a.id}>
+                              <td><strong>{a.title}</strong></td>
+                              <td>{new Date(a.due_date).toLocaleDateString()}</td>
+                              <td>{s?.grade !== null && s?.grade !== undefined ? "Graded" : s ? "Turned in" : "Missing / Assigned"}</td>
+                              <td>{s?.grade !== null && s?.grade !== undefined ? `${s.grade} / ${a.max_points}` : `— / ${a.max_points}`}</td>
+                              <td>{s?.feedback || "—"}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  ) : <p className="muted-copy">No assignments in this class yet.</p>}
+                </>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {previewFile && (
+        <div className="modal-backdrop" onClick={() => setPreviewFile(null)}>
+          <div className="modal-card file-preview-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="file-preview-head">
+              <strong>{previewFile.name}</strong>
+              <div className="row-actions">
+                <a className="text-link" href={`/api/submissions/${previewFile.id}/file?inline=1`} target="_blank" rel="noreferrer">Open in tab</a>
+                <a className="text-link" href={`/api/submissions/${previewFile.id}/file`}>Download</a>
+                <button type="button" className="modal-close" onClick={() => setPreviewFile(null)} aria-label="Close preview">
+                  <Icon name="close" />
+                </button>
+              </div>
+            </div>
+            {/\.(png|jpe?g|webp|gif)$/i.test(previewFile.name) ? (
+              <img className="file-preview-img" src={`/api/submissions/${previewFile.id}/file?inline=1`} alt={previewFile.name} />
+            ) : (
+              <iframe className="file-preview-frame" src={`/api/submissions/${previewFile.id}/file?inline=1`} title={previewFile.name} />
+            )}
+          </div>
+        </div>
+      )}
+    </section>
+  );
 }
 
 createRoot(document.getElementById("root")).render(<React.StrictMode><ConfirmProvider><App /></ConfirmProvider></React.StrictMode>);

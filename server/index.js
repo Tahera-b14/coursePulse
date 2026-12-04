@@ -90,6 +90,24 @@ function removeHomeworkFiles(fileKeys) {
   }
 }
 
+function cleanupOrphanedUploads() {
+  if (!fs.existsSync(uploadsDirectory)) return 0;
+  const referenced = new Set(
+    db.prepare("SELECT file_key FROM submissions WHERE file_key IS NOT NULL").all().map((row) => row.file_key)
+  );
+  let removed = 0;
+  for (const entry of fs.readdirSync(uploadsDirectory)) {
+    if (!referenced.has(entry)) {
+      const target = path.join(uploadsDirectory, entry);
+      if (fs.statSync(target).isFile()) {
+        fs.unlinkSync(target);
+        removed += 1;
+      }
+    }
+  }
+  return removed;
+}
+
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function readProfile(userId) {
@@ -357,16 +375,17 @@ app.post("/api/courses/:id/assignments", requireAuth, requireRole("instructor", 
   const course = readCourse(Number(req.params.id));
   if (!course) return res.status(404).json({ error: "Course not found." });
   if (!canManageCourse(req, course)) return res.status(403).json({ error: "You can only manage assignments for courses you teach." });
-  const { title, description, dueDate, maxPoints = 100 } = req.body || {};
+  const { title, description, dueDate, maxPoints = 100, topic = "General" } = req.body || {};
   if ([title, description, dueDate].some((value) => typeof value !== "string" || !value.trim()) || Number.isNaN(Date.parse(dueDate))) {
     return res.status(400).json({ error: "A title, description, and valid due date are required." });
   }
   if (!Number.isInteger(Number(maxPoints)) || Number(maxPoints) < 1 || Number(maxPoints) > 1000) {
     return res.status(400).json({ error: "Maximum points must be a whole number from 1 to 1000." });
   }
+  const cleanTopic = typeof topic === "string" && topic.trim() ? topic.trim().slice(0, 60) : "General";
   const result = db.prepare(`
-    INSERT INTO assignments (course_id, title, description, due_date, max_points) VALUES (?, ?, ?, ?, ?)
-  `).run(course.id, title.trim(), description.trim(), new Date(dueDate).toISOString(), Number(maxPoints));
+    INSERT INTO assignments (course_id, title, description, due_date, max_points, topic) VALUES (?, ?, ?, ?, ?, ?)
+  `).run(course.id, title.trim(), description.trim(), new Date(dueDate).toISOString(), Number(maxPoints), cleanTopic);
   res.status(201).json({ assignment: db.prepare("SELECT * FROM assignments WHERE id = ?").get(result.lastInsertRowid) });
 });
 
@@ -554,7 +573,14 @@ app.get("/api/submissions/:id/file", requireAuth, (req, res, next) => {
   const filePath = path.join(uploadsDirectory, submission.file_key);
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: "The stored homework file is no longer available." });
   res.setHeader("X-Content-Type-Options", "nosniff");
-  res.download(filePath, path.basename((submission.file_name || "homework-file").replace(/\\/g, "/")), (error) => {
+  const safeName = path.basename((submission.file_name || "homework-file").replace(/\\/g, "/"));
+  if (req.query.inline === "1") {
+    res.setHeader("Content-Disposition", `inline; filename="${safeName.replace(/"/g, "")}"`);
+    return res.sendFile(filePath, (error) => {
+      if (error && !res.headersSent) next(error);
+    });
+  }
+  res.download(filePath, safeName, (error) => {
     if (error && !res.headersSent) next(error);
   });
 });
@@ -897,6 +923,173 @@ app.get("/api/courses/:id/roster", requireAuth, requireRole("instructor", "admin
   res.json({ students });
 });
 
+app.get("/api/courses/:id/workspace", requireAuth, (req, res) => {
+  const course = readCourse(Number(req.params.id));
+  if (!course) return res.status(404).json({ error: "Course not found." });
+  const isManager = canManageCourse(req, course);
+  const enrolled = db.prepare(
+    "SELECT id FROM enrollments WHERE course_id = ? AND student_id = ? AND status = 'active'"
+  ).get(course.id, req.user.id);
+  if (!isManager && !enrolled) {
+    return res.status(403).json({ error: "Enroll in this course to open its classroom workspace." });
+  }
+
+  const instructor = db.prepare(
+    "SELECT id, name, email, bio FROM users WHERE id = ?"
+  ).get(course.instructor_id);
+
+  const announcements = db.prepare(`
+    SELECT a.*, u.name AS author_name
+    FROM announcements a
+    JOIN users u ON u.id = a.author_id
+    WHERE a.course_id = ?
+    ORDER BY a.created_at DESC, a.id DESC
+  `).all(course.id);
+
+  const commentRows = db.prepare(`
+    SELECT ac.id, ac.announcement_id, ac.user_id, ac.body, ac.created_at, u.name AS author_name, u.role AS author_role
+    FROM announcement_comments ac
+    JOIN users u ON u.id = ac.user_id
+    JOIN announcements a ON a.id = ac.announcement_id
+    WHERE a.course_id = ?
+    ORDER BY ac.created_at ASC, ac.id ASC
+  `).all(course.id);
+
+  const commentsByAnnouncement = new Map();
+  for (const c of commentRows) {
+    if (!commentsByAnnouncement.has(c.announcement_id)) commentsByAnnouncement.set(c.announcement_id, []);
+    commentsByAnnouncement.get(c.announcement_id).push(c);
+  }
+  const stream = announcements.map((a) => ({
+    ...a,
+    comments: commentsByAnnouncement.get(a.id) || [],
+  }));
+
+  const assignments = db.prepare(`
+    SELECT a.*,
+      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id) AS submission_count,
+      (SELECT COUNT(*) FROM submissions s WHERE s.assignment_id = a.id AND s.grade IS NOT NULL) AS graded_count
+    FROM assignments a
+    WHERE a.course_id = ?
+    ORDER BY a.due_date ASC, a.id ASC
+  `).all(course.id);
+
+  if (req.user.role === "student") {
+    const mySubs = db.prepare(`
+      SELECT s.* FROM submissions s
+      JOIN assignments a ON a.id = s.assignment_id
+      WHERE a.course_id = ? AND s.student_id = ?
+    `).all(course.id, req.user.id);
+    const subMap = new Map(mySubs.map((s) => [s.assignment_id, s]));
+    for (const a of assignments) {
+      a.my_submission = subMap.get(a.id) || null;
+    }
+  }
+
+  const materials = db.prepare(`
+    SELECT m.*, u.name AS author_name
+    FROM course_materials m
+    JOIN users u ON u.id = m.created_by
+    WHERE m.course_id = ?
+    ORDER BY m.created_at DESC, m.id DESC
+  `).all(course.id);
+
+  const classmates = db.prepare(`
+    SELECT u.id, u.name, u.email, u.bio, e.enrolled_at
+    FROM enrollments e
+    JOIN users u ON u.id = e.student_id
+    WHERE e.course_id = ? AND e.status = 'active' AND u.role = 'student'
+    ORDER BY u.name ASC
+  `).all(course.id);
+
+  res.json({
+    course,
+    instructor,
+    canManage: isManager,
+    stream,
+    assignments,
+    materials,
+    classmates,
+  });
+});
+
+app.post("/api/announcements/:id/comments", requireAuth, (req, res) => {
+  const announcement = db.prepare(`
+    SELECT a.id, a.course_id, c.instructor_id
+    FROM announcements a
+    JOIN courses c ON c.id = a.course_id
+    WHERE a.id = ?
+  `).get(Number(req.params.id));
+  if (!announcement) return res.status(404).json({ error: "Announcement not found." });
+  const isManager = req.user.role === "admin" || (req.user.role === "instructor" && announcement.instructor_id === req.user.id);
+  const enrolled = db.prepare(
+    "SELECT id FROM enrollments WHERE course_id = ? AND student_id = ? AND status = 'active'"
+  ).get(announcement.course_id, req.user.id);
+  if (!isManager && !enrolled) {
+    return res.status(403).json({ error: "Only members of this class can comment." });
+  }
+  const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
+  if (!body || body.length > 1000) {
+    return res.status(400).json({ error: "Comment must be between 1 and 1000 characters." });
+  }
+  const result = db.prepare(`
+    INSERT INTO announcement_comments (announcement_id, user_id, body) VALUES (?, ?, ?)
+  `).run(announcement.id, req.user.id, body);
+  const comment = db.prepare(`
+    SELECT ac.id, ac.announcement_id, ac.user_id, ac.body, ac.created_at, u.name AS author_name, u.role AS author_role
+    FROM announcement_comments ac
+    JOIN users u ON u.id = ac.user_id
+    WHERE ac.id = ?
+  `).get(result.lastInsertRowid);
+  res.status(201).json({ comment });
+});
+
+app.delete("/api/announcement-comments/:id", requireAuth, (req, res) => {
+  const comment = db.prepare(`
+    SELECT ac.id, ac.user_id, c.instructor_id
+    FROM announcement_comments ac
+    JOIN announcements a ON a.id = ac.announcement_id
+    JOIN courses c ON c.id = a.course_id
+    WHERE ac.id = ?
+  `).get(Number(req.params.id));
+  if (!comment) return res.status(404).json({ error: "Comment not found." });
+  const canDelete = comment.user_id === req.user.id || req.user.role === "admin" || (req.user.role === "instructor" && comment.instructor_id === req.user.id);
+  if (!canDelete) return res.status(403).json({ error: "You cannot delete this comment." });
+  db.prepare("DELETE FROM announcement_comments WHERE id = ?").run(comment.id);
+  res.json({ deleted: true });
+});
+
+app.post("/api/courses/:id/materials", requireAuth, requireRole("instructor", "admin"), (req, res) => {
+  const course = readCourse(Number(req.params.id));
+  if (!course) return res.status(404).json({ error: "Course not found." });
+  if (!canManageCourse(req, course)) return res.status(403).json({ error: "You can only add materials to courses you teach." });
+  const title = typeof req.body?.title === "string" ? req.body.title.trim() : "";
+  const description = typeof req.body?.description === "string" ? req.body.description.trim() : "";
+  const resourceUrl = typeof req.body?.resourceUrl === "string" ? req.body.resourceUrl.trim() : "";
+  const topic = typeof req.body?.topic === "string" && req.body.topic.trim() ? req.body.topic.trim().slice(0, 60) : "General";
+  if (!title) return res.status(400).json({ error: "Material title is required." });
+  const result = db.prepare(`
+    INSERT INTO course_materials (course_id, title, description, resource_url, topic, created_by)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(course.id, title, description, resourceUrl, topic, req.user.id);
+  const material = db.prepare(`
+    SELECT m.*, u.name AS author_name FROM course_materials m JOIN users u ON u.id = m.created_by WHERE m.id = ?
+  `).get(result.lastInsertRowid);
+  res.status(201).json({ material });
+});
+
+app.delete("/api/materials/:id", requireAuth, requireRole("instructor", "admin"), (req, res) => {
+  const material = db.prepare(`
+    SELECT m.id, c.instructor_id FROM course_materials m JOIN courses c ON c.id = m.course_id WHERE m.id = ?
+  `).get(Number(req.params.id));
+  if (!material) return res.status(404).json({ error: "Material not found." });
+  if (req.user.role !== "admin" && material.instructor_id !== req.user.id) {
+    return res.status(403).json({ error: "You can only delete materials from courses you teach." });
+  }
+  db.prepare("DELETE FROM course_materials WHERE id = ?").run(material.id);
+  res.json({ deleted: true });
+});
+
 const currentFile = fileURLToPath(import.meta.url);
 const currentDirectory = path.dirname(currentFile);
 const distDirectory = path.resolve(currentDirectory, "../dist");
@@ -911,6 +1104,16 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: "An unexpected server error occurred." });
 });
 
-app.listen(port, () => {
+cleanupOrphanedUploads();
+
+const server = app.listen(port, () => {
   console.log(`coursePulse API listening on http://localhost:${port}`);
 });
+
+function handleShutdown() {
+  cleanupOrphanedUploads();
+  server.close(() => process.exit(0));
+}
+
+process.on("SIGINT", handleShutdown);
+process.on("SIGTERM", handleShutdown);
