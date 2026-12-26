@@ -9,12 +9,14 @@ const directory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const databasePath = process.env.DATABASE_PATH
   ? path.resolve(process.env.DATABASE_PATH)
   : path.join(directory, "courseflow.sqlite");
+export const anchorDatabasePath = path.join(path.dirname(databasePath), "courseflow.anchor.sqlite");
 fs.mkdirSync(path.dirname(databasePath), { recursive: true });
 export const uploadsDirectory = path.join(path.dirname(databasePath), "uploads");
 fs.mkdirSync(uploadsDirectory, { recursive: true });
 
 export const db = new Database(databasePath);
 db.pragma("journal_mode = WAL");
+db.pragma("busy_timeout = 5000");
 db.pragma("foreign_keys = ON");
 
 db.exec(`
@@ -143,20 +145,107 @@ db.exec(`
   );
 `);
 
-const count = db.prepare("SELECT COUNT(*) AS total FROM users").get().total;
-const shouldSeedDemo = process.env.SEED_DEMO_DATA === "true" || process.env.NODE_ENV !== "production" || !process.env.BOOTSTRAP_ADMIN_EMAIL;
+const tablesClearOrder = [
+  "announcement_comments",
+  "course_materials",
+  "notifications",
+  "saved_courses",
+  "profile_comments",
+  "submissions",
+  "assignments",
+  "announcements",
+  "enrollments",
+  "courses",
+  "users",
+];
 
-if (count === 0 && shouldSeedDemo && !process.env.COURSEFLOW_SEED_SCRIPT) {
-  seedDemoData(db, bcrypt, uploadsDirectory);
-} else if (count === 0 && process.env.NODE_ENV === "production") {
-  const email = process.env.BOOTSTRAP_ADMIN_EMAIL;
-  const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
-  if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
-      typeof password !== "string" || password.length < 12) {
+function clearUploadsDirectory(targetDir = uploadsDirectory) {
+  if (!targetDir || !fs.existsSync(targetDir)) return;
+  for (const entry of fs.readdirSync(targetDir, { withFileTypes: true })) {
+    if (entry.name === ".gitkeep") continue;
+    const entryPath = path.join(targetDir, entry.name);
+    fs.rmSync(entryPath, { recursive: true, force: true });
+  }
+}
+
+function getSchemaTables(schemaName) {
+  return new Set(
+    db.prepare(`SELECT name FROM "${schemaName}".sqlite_master WHERE type = 'table'`).all().map((row) => row.name)
+  );
+}
+
+export function createAnchorDatabase() {
+  const tmpAnchorPath = `${anchorDatabasePath}.tmp`;
+  fs.rmSync(tmpAnchorPath, { force: true });
+  db.pragma("wal_checkpoint(TRUNCATE)");
+  const escapedTmp = tmpAnchorPath.replace(/'/g, "''");
+  db.exec(`VACUUM main INTO '${escapedTmp}'`);
+  fs.rmSync(anchorDatabasePath, { force: true });
+  fs.renameSync(tmpAnchorPath, anchorDatabasePath);
+}
+
+export function restoreAnchorDatabase() {
+  if (!fs.existsSync(anchorDatabasePath)) {
     seedDemoData(db, bcrypt, uploadsDirectory);
-  } else {
-    db.prepare(`
-      INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')
-    `).run("coursePulse Admin", email.trim().toLowerCase(), bcrypt.hashSync(password, 12));
+    clearUploadsDirectory(uploadsDirectory);
+    createAnchorDatabase();
+    return;
+  }
+
+  const escapedAnchor = anchorDatabasePath.replace(/'/g, "''");
+  db.exec(`ATTACH DATABASE '${escapedAnchor}' AS anchor`);
+  try {
+    const restoreTx = db.transaction(() => {
+      const mainTables = getSchemaTables("main");
+      const anchorTables = getSchemaTables("anchor");
+
+      for (const table of tablesClearOrder) {
+        if (mainTables.has(table)) db.prepare(`DELETE FROM main."${table}"`).run();
+      }
+      if (mainTables.has("sqlite_sequence")) {
+        db.prepare("DELETE FROM main.sqlite_sequence").run();
+      }
+
+      for (const table of [...tablesClearOrder].reverse()) {
+        if (!mainTables.has(table) || !anchorTables.has(table)) continue;
+        const mainCols = db.prepare(`PRAGMA main.table_info("${table}")`).all().map((c) => c.name);
+        const anchorCols = new Set(db.prepare(`PRAGMA anchor.table_info("${table}")`).all().map((c) => c.name));
+        const commonCols = mainCols.filter((col) => anchorCols.has(col)).map((col) => `"${col}"`);
+        if (commonCols.length === 0) continue;
+        const colList = commonCols.join(", ");
+        db.prepare(`INSERT INTO main."${table}" (${colList}) SELECT ${colList} FROM anchor."${table}"`).run();
+      }
+
+      if (mainTables.has("sqlite_sequence") && anchorTables.has("sqlite_sequence")) {
+        db.prepare("DELETE FROM main.sqlite_sequence").run();
+        db.prepare("INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM anchor.sqlite_sequence").run();
+      }
+    });
+    restoreTx();
+  } finally {
+    db.exec("DETACH DATABASE anchor");
+  }
+  clearUploadsDirectory(uploadsDirectory);
+}
+
+const count = db.prepare("SELECT COUNT(*) AS total FROM users").get().total;
+const isProductionStrict = process.env.NODE_ENV === "production" && process.env.SEED_DEMO_DATA !== "true";
+
+if (!process.env.COURSEFLOW_SEED_SCRIPT) {
+  if (isProductionStrict) {
+    if (count === 0) {
+      const email = process.env.BOOTSTRAP_ADMIN_EMAIL;
+      const password = process.env.BOOTSTRAP_ADMIN_PASSWORD;
+      if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+          typeof password !== "string" || password.length < 12) {
+        seedDemoData(db, bcrypt, uploadsDirectory);
+      } else {
+        db.prepare(`
+          INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, 'admin')
+        `).run("coursePulse Admin", email.trim().toLowerCase(), bcrypt.hashSync(password, 12));
+      }
+    }
+  } else if (process.env.KEEP_DB_ON_START !== "1") {
+    restoreAnchorDatabase();
   }
 }

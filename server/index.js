@@ -8,7 +8,7 @@ import multer from "multer";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { db, uploadsDirectory } from "./database.js";
+import { db, uploadsDirectory, restoreAnchorDatabase } from "./database.js";
 
 const app = express();
 const port = Number(process.env.PORT || 5000);
@@ -248,17 +248,19 @@ app.get("/api/auth/me", (req, res, next) => {
 });
 
 app.get("/api/courses", (req, res) => {
-  const search = typeof req.query.search === "string" ? `%${req.query.search.trim()}%` : "%";
+  const rawSearch = typeof req.query.search === "string" ? req.query.search.trim() : "";
+  const search = rawSearch ? `%${rawSearch}%` : "%";
+  const compactSearch = rawSearch ? `%${rawSearch.replace(/[\s-]+/g, "")}%` : "%";
   const category = typeof req.query.category === "string" && req.query.category !== "All" ? req.query.category : null;
   const courses = db.prepare(`
-    SELECT c.id, c.code, c.title, c.description, c.category, c.level, c.credits, c.capacity,
+    SELECT c.id, c.code, c.title, c.description, c.category, c.level, c.credits, c.capacity, c.instructor_id,
       u.name AS instructor_name,
       (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'active') AS enrolled_count
     FROM courses c JOIN users u ON u.id = c.instructor_id
-    WHERE (c.title LIKE ? OR c.code LIKE ? OR c.description LIKE ?)
+    WHERE (c.title LIKE ? OR c.code LIKE ? OR REPLACE(REPLACE(c.code, ' ', ''), '-', '') LIKE ? OR c.description LIKE ? OR u.name LIKE ?)
       AND (? IS NULL OR c.category = ?)
     ORDER BY c.created_at DESC, c.id DESC
-  `).all(search, search, search, category, category);
+  `).all(search, search, compactSearch, search, search, category, category);
   res.json({ courses });
 });
 
@@ -311,7 +313,7 @@ app.get("/api/dashboard", requireAuth, (req, res) => {
     `).all(req.user.id);
     
     const assignments = db.prepare(`
-      SELECT a.id, a.title, a.due_date, a.max_points, c.title AS course_title, s.grade, s.submitted_at
+      SELECT a.id, a.course_id, a.title, a.due_date, a.max_points, c.title AS course_title, s.grade, s.submitted_at
       FROM assignments a JOIN courses c ON c.id = a.course_id
       JOIN enrollments e ON e.course_id = c.id AND e.student_id = ?
       LEFT JOIN submissions s ON s.assignment_id = a.id AND s.student_id = ?
@@ -329,7 +331,7 @@ app.get("/api/dashboard", requireAuth, (req, res) => {
       enrollments: db.prepare("SELECT COUNT(*) AS total FROM enrollments").get().total,
     };
     const courses = db.prepare(`
-      SELECT c.id, c.code, c.title, c.category, c.capacity, u.name AS instructor_name,
+      SELECT c.id, c.code, c.title, c.category, c.level, c.credits, c.capacity, c.instructor_id, u.name AS instructor_name,
         (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id) AS enrolled_count
       FROM courses c JOIN users u ON u.id = c.instructor_id ORDER BY c.title
     `).all();
@@ -343,9 +345,9 @@ app.get("/api/dashboard", requireAuth, (req, res) => {
     WHERE c.instructor_id = ? AND e.status = 'active'
   `).get(req.user.id).total;
   const courses = db.prepare(`
-    SELECT c.id, c.code, c.title, c.description, c.category, c.level, c.credits, c.capacity, c.instructor_id,
+    SELECT c.id, c.code, c.title, c.description, c.category, c.level, c.credits, c.capacity, c.instructor_id, u.name AS instructor_name,
       (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'active') AS enrolled_count
-    FROM courses c WHERE c.instructor_id = ? ORDER BY c.title
+    FROM courses c JOIN users u ON u.id = c.instructor_id WHERE c.instructor_id = ? ORDER BY c.title
   `).all(req.user.id);
   
   const assignments = db.prepare(`
@@ -549,7 +551,7 @@ app.get("/api/courses/:id/submissions", requireAuth, requireRole("instructor", "
   if (!course) return res.status(404).json({ error: "Course not found." });
   if (!canManageCourse(req, course)) return res.status(403).json({ error: "You can only review work for courses you teach." });
   const submissions = db.prepare(`
-    SELECT s.id, s.assignment_id, s.content, s.file_name, s.file_size, s.grade, s.feedback, s.submitted_at, u.name AS student_name, u.email AS student_email,
+    SELECT s.id, s.assignment_id, s.student_id, s.content, s.file_name, s.file_size, s.grade, s.feedback, s.submitted_at, u.name AS student_name, u.email AS student_email,
       a.title AS assignment_title, a.max_points
     FROM submissions s JOIN users u ON u.id = s.student_id
     JOIN assignments a ON a.id = s.assignment_id
@@ -720,7 +722,7 @@ app.patch("/api/notifications/:id/read", requireAuth, (req, res) => {
 
 app.get("/api/saved-courses", requireAuth, (req, res) => {
   const courses = db.prepare(`
-    SELECT c.id, c.code, c.title, c.description, c.category, c.level, c.credits, c.capacity,
+    SELECT c.id, c.code, c.title, c.description, c.category, c.level, c.credits, c.capacity, c.instructor_id,
       u.name AS instructor_name,
       (SELECT COUNT(*) FROM enrollments e WHERE e.course_id = c.id AND e.status = 'active') AS enrolled_count
     FROM saved_courses saved
@@ -1110,10 +1112,22 @@ const server = app.listen(port, () => {
   console.log(`coursePulse API listening on http://localhost:${port}`);
 });
 
+let shuttingDown = false;
 function handleShutdown() {
-  cleanupOrphanedUploads();
+  if (shuttingDown) return;
+  shuttingDown = true;
+  try {
+    restoreAnchorDatabase();
+    cleanupOrphanedUploads();
+    db.pragma("wal_checkpoint(TRUNCATE)");
+    db.close();
+  } catch (err) {
+    console.error("Failed to reset database to anchor on shutdown:", err);
+  }
   server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 500).unref();
 }
 
 process.on("SIGINT", handleShutdown);
 process.on("SIGTERM", handleShutdown);
+process.on("SIGHUP", handleShutdown);

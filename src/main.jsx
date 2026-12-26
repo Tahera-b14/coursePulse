@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createRoot } from "react-dom/client";
 import "./styles.css";
 
@@ -12,8 +13,24 @@ function useConfirm() {
 
 function ConfirmProvider({ children }) {
   const [dialog, setDialog] = useState(null);
-  const confirm = useCallback((message, title = "Are you sure?") => new Promise((resolve) => {
-    setDialog({ message, title, resolve });
+  const confirm = useCallback((messageOrOptions, title = "Are you sure?") => new Promise((resolve) => {
+    if (messageOrOptions && typeof messageOrOptions === "object") {
+      setDialog({
+        title: messageOrOptions.title || "Are you sure?",
+        message: messageOrOptions.message || "",
+        confirmLabel: messageOrOptions.confirmLabel || "Confirm",
+        tone: messageOrOptions.tone || "danger",
+        resolve,
+      });
+    } else {
+      setDialog({
+        message: messageOrOptions,
+        title,
+        confirmLabel: "Confirm",
+        tone: "danger",
+        resolve,
+      });
+    }
   }), []);
 
   function close(confirmed) {
@@ -41,7 +58,9 @@ function ConfirmProvider({ children }) {
           <p id="confirm-message">{dialog.message}</p>
           <div className="confirm-actions">
             <button type="button" className="button button-outline" onClick={() => close(false)}>Cancel</button>
-            <button type="button" className="button button-danger" onClick={() => close(true)}>Confirm</button>
+            <button type="button" className={`button ${dialog.tone === "primary" ? "button-primary" : "button-danger"}`} onClick={() => close(true)}>
+              {dialog.confirmLabel || "Confirm"}
+            </button>
           </div>
         </section>
       </div>
@@ -58,6 +77,208 @@ function formatDate(value, options = { dateStyle: "medium" }) {
 
 function initials(name = "") {
   return name.split(" ").filter(Boolean).slice(0, 2).map((part) => part[0].toUpperCase()).join("");
+}
+
+function matchesCourseQuery(course, rawQuery) {
+  const q = (rawQuery || "").trim().toLowerCase();
+  if (!q) return true;
+  const fields = `${course.code || ""} ${course.title || ""} ${course.description || ""} ${course.instructor_name || ""} ${course.category || ""}`.toLowerCase();
+  if (fields.includes(q)) return true;
+  const compactQ = q.replace(/[\s-]+/g, "");
+  const compactCode = (course.code || "").toLowerCase().replace(/[\s-]+/g, "");
+  if (compactQ && compactCode.includes(compactQ)) return true;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  return tokens.length > 1 && tokens.every((token) => fields.includes(token) || compactCode.includes(token.replace(/-/g, "")));
+}
+
+/** Modern orange-and-white rounded dropdown that portals its menu to body to avoid container clipping. */
+function DropdownSelect({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  placeholder = "Select an option",
+  className = "",
+  compact = false,
+  disabled = false,
+  alignRight = false,
+  minMenuWidth = 0,
+}) {
+  const [open, setOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const activeIndexRef = useRef(0);
+  const triggerRef = useRef(null);
+  const menuRef = useRef(null);
+
+  const normalized = useMemo(
+    () => options.map((opt) => (typeof opt === "string" ? { value: opt, label: opt } : { ...opt, value: String(opt.value) })),
+    [options]
+  );
+
+  const currentValue = value === null || value === undefined ? "" : String(value);
+  const selectedOption = normalized.find((o) => o.value === currentValue) || null;
+
+  const setActive = useCallback((idx) => {
+    activeIndexRef.current = idx;
+    setActiveIndex(idx);
+  }, []);
+
+  const updatePosition = useCallback(() => {
+    if (!triggerRef.current) return;
+    const rect = triggerRef.current.getBoundingClientRect();
+    const width = Math.min(Math.max(rect.width, minMenuWidth || 0), window.innerWidth - 24);
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const estimatedHeight = Math.min(normalized.length * 42 + 14, 276);
+    const openUp = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(120, Math.min(276, (openUp ? spaceAbove : spaceBelow) - 6));
+    let left = alignRight ? rect.right - width : rect.left;
+    left = Math.max(12, Math.min(left, window.innerWidth - width - 12));
+    setMenuPos({
+      left,
+      width,
+      maxHeight,
+      top: openUp ? undefined : rect.bottom + 6,
+      bottom: openUp ? window.innerHeight - rect.top + 6 : undefined,
+      openUp,
+    });
+  }, [alignRight, minMenuWidth, normalized.length]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    updatePosition();
+    const onPointerDown = (event) => {
+      if (triggerRef.current?.contains(event.target) || menuRef.current?.contains(event.target)) return;
+      setOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setOpen(false);
+        triggerRef.current?.focus();
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setActive((activeIndexRef.current + 1) % Math.max(1, normalized.length));
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setActive(activeIndexRef.current <= 0 ? normalized.length - 1 : activeIndexRef.current - 1);
+      } else if (event.key === "Enter" || event.key === " ") {
+        if (menuRef.current?.contains(document.activeElement) || document.activeElement === triggerRef.current) {
+          event.preventDefault();
+          const chosen = normalized[activeIndexRef.current];
+          if (chosen) {
+            onChange(chosen.value);
+            setOpen(false);
+            triggerRef.current?.focus();
+          }
+        }
+      }
+    };
+    const onScrollOrResize = () => updatePosition();
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onScrollOrResize);
+    window.addEventListener("scroll", onScrollOrResize, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onScrollOrResize);
+      window.removeEventListener("scroll", onScrollOrResize, true);
+    };
+  }, [open, updatePosition, normalized, onChange, setActive]);
+
+  const handleToggle = (event) => {
+    event.stopPropagation();
+    if (disabled) return;
+    setOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        const idx = normalized.findIndex((o) => o.value === currentValue);
+        setActive(idx >= 0 ? idx : 0);
+      }
+      return next;
+    });
+  };
+
+  return (
+    <div className={`cp-select ${compact ? "is-compact" : ""} ${open ? "is-open" : ""} ${className}`.trim()}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="cp-select-trigger"
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={handleToggle}
+      >
+        <span className="cp-select-value">
+          {selectedOption ? (
+            <>
+              {selectedOption.badge && <span className="cp-select-badge">{selectedOption.badge}</span>}
+              <span className="cp-select-text">{selectedOption.label}</span>
+            </>
+          ) : (
+            <span className="cp-select-placeholder">{placeholder}</span>
+          )}
+        </span>
+        <span className="cp-select-chevron" aria-hidden="true">
+          <Icon name="chevronDown" size={compact ? 14 : 15} />
+        </span>
+      </button>
+
+      {open && menuPos && createPortal(
+        <div
+          ref={menuRef}
+          role="listbox"
+          aria-label={ariaLabel}
+          className={`cp-select-menu ${menuPos.openUp ? "is-up" : ""}`}
+          style={{
+            left: `${menuPos.left}px`,
+            width: `${menuPos.width}px`,
+            maxHeight: `${menuPos.maxHeight}px`,
+            top: menuPos.top !== undefined ? `${menuPos.top}px` : undefined,
+            bottom: menuPos.bottom !== undefined ? `${menuPos.bottom}px` : undefined,
+          }}
+          onMouseDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          {normalized.map((opt, idx) => {
+            const isSelected = opt.value === currentValue;
+            const isHighlighted = idx === activeIndex;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                className={`cp-select-option ${isSelected ? "is-selected" : ""} ${isHighlighted ? "is-highlighted" : ""}`}
+                onMouseEnter={() => setActive(idx)}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onChange(opt.value);
+                  setOpen(false);
+                  triggerRef.current?.focus();
+                }}
+              >
+                <span className="cp-select-option-main">
+                  {opt.badge && <span className="cp-select-badge">{opt.badge}</span>}
+                  <span className="cp-select-option-label">{opt.label}</span>
+                </span>
+                {isSelected && (
+                  <span className="cp-select-check">
+                    <Icon name="check" size={14} />
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>,
+        document.body
+      )}
+    </div>
+  );
 }
 
 function parseRoute(hash = window.location.hash) {
@@ -106,6 +327,15 @@ function Icon({ name, size = 19 }) {
     lock: <><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>,
     heart: <><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8l1.1 1.1L12 21l7.8-7.5 1.1-1.1a5.5 5.5 0 0 0-.1-7.8Z" /></>,
     sidebar: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M9 4v16" /></>,
+    clipboard: <><rect x="5" y="4" width="14" height="17" rx="2" /><path d="M9 2h6v3H9z" /><path d="M9 11h6M9 15h4" /></>,
+    doc: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" /><path d="M14 2v6h6M8 13h8M8 17h5" /></>,
+    copy: <><rect x="9" y="9" width="13" height="13" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>,
+    info: <><circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" /></>,
+    send: <><path d="m22 2-7 20-4-9-9-4Z" /><path d="M22 2 11 13" /></>,
+    chevronDown: <><path d="m6 9 6 6 6-6" /></>,
+    chevronLeft: <><path d="m15 18-6-6 6-6" /></>,
+    folder: <><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9l-2-3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></>,
+    stream: <><path d="M3 9.2Q6 5.8 9 9.2T15 9.2T21 9.2" /><path d="M3 15.2Q6 11.8 9 15.2T15 15.2T21 15.2" /></>,
   };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name]}</svg>;
 }
@@ -225,14 +455,14 @@ function App() {
   };
 
   const filteredCourses = useMemo(() => courses.filter((course) => {
-    const matchesQuery = `${course.title} ${course.code} ${course.description} ${course.instructor_name}`.toLowerCase().includes(query.toLowerCase());
-    return matchesQuery && (category === "All" || course.category === category);
+    return matchesCourseQuery(course, query) && (category === "All" || course.category === category);
   }), [courses, query, category]);
 
   async function handleAuth(form, mode) {
     setBusy(true);
     try {
       const result = await api(`/auth/${mode}`, { method: "POST", body: JSON.stringify(form) });
+      setWorkspaceCourseId(null);
       setUser(result.user);
       notify(mode === "login" ? `Welcome back, ${result.user.name.split(" ")[0]}.` : "Your account is ready. Welcome to coursePulse!");
       go("classroom");
@@ -300,6 +530,7 @@ function App() {
       await api("/auth/logout", { method: "POST", body: "{}" });
       setUser(null);
       setDashboard(null);
+      setWorkspaceCourseId(null);
       notify("You have been signed out.");
       go("home");
     } catch (error) {
@@ -369,7 +600,7 @@ function App() {
                 key={item.id}
                 type="button"
                 className={`sidebar-link ${item.active ? "active" : ""}`}
-                onClick={() => { go(item.id); setMobileOpen(false); }}
+                onClick={() => { if (item.id === "classroom") setWorkspaceCourseId(null); go(item.id); setMobileOpen(false); }}
                 title={sidebarCollapsed ? item.label : undefined}
                 aria-label={item.label}
               >
@@ -383,7 +614,15 @@ function App() {
         <div className="sidebar-footer">
           {user ? (
             <>
-              <NotificationsMenu key={user.id} notify={notify} />
+              <NotificationsMenu
+                key={user.id}
+                notify={notify}
+                onOpenCourse={(courseId) => {
+                  setWorkspaceCourseId(courseId);
+                  go("classroom");
+                  setMobileOpen(false);
+                }}
+              />
               <button
                 type="button"
                 className={`sidebar-link sidebar-profile-btn ${page === "profile" ? "active" : ""}`}
@@ -455,16 +694,28 @@ function App() {
               category={category} setCategory={setCategory} onEnroll={enroll} busy={busy} user={user} go={go}
               enrolledIds={enrolledIds} onDetails={setDetailCourse} savedCourses={savedCourses}
               onToggleSaved={toggleSavedCourse} notify={notify}
+              onOpenWorkspace={(courseId) => { setWorkspaceCourseId(courseId); go("classroom"); }}
               onCourseCreated={async () => { await Promise.all([loadCourses(), loadDashboard()]); }} />
           )}
           {page === "saved-courses" && user && <SavedCoursesPage courses={savedCourses} user={user} go={go}
             onEnroll={enroll} busy={busy} onDetails={setDetailCourse} onToggleSaved={toggleSavedCourse}
+            onOpenWorkspace={(courseId) => { setWorkspaceCourseId(courseId); go("classroom"); }}
             enrolledIds={enrolledIds} />}
           {page === "saved-courses" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
           {page === "people" && user && <PeoplePage go={go} />}
           {page === "people" && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
           {page === "profile" && user && <ProfilePage key={profileId || user.id} user={user} targetId={profileId || user.id} setUser={setUser} notify={notify} go={go} />}
           {page === "grades" && user?.role === "student" && <GradesPage notify={notify} go={go} />}
+          {page === "grades" && user && user.role !== "student" && (
+            <section className="page-width gclass-classes-page">
+              <div className="empty-state">
+                <span className="empty-icon"><Icon name="chart" size={24} /></span>
+                <h3>Class Gradebooks Live in Classroom</h3>
+                <p>The student grades summary page is only for enrolled learners. Open Classroom to review and manage class gradebooks.</p>
+                <button type="button" className="button button-primary" onClick={() => go("classroom")}>Open Classroom</button>
+              </div>
+            </section>
+          )}
           {(page === "profile" || page === "grades") && !user && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
           {page === "login" && <AuthPage mode="login" onSubmit={handleAuth} busy={busy} go={go} />}
           {page === "register" && <AuthPage mode="register" onSubmit={handleAuth} busy={busy} go={go} />}
@@ -472,6 +723,7 @@ function App() {
             <ClassroomWorkspace
               user={user}
               courses={dashboard?.courses || []}
+              dashboardAssignments={dashboard?.assignments || []}
               selectedCourseId={workspaceCourseId}
               onSelectCourse={setWorkspaceCourseId}
               notify={notify}
@@ -676,11 +928,25 @@ function HomePage({ go, courses, user }) {
   );
 }
 
-function CoursesPage({ courses, allCourses, query, setQuery, category, setCategory, onEnroll, busy, user, go, enrolledIds, onDetails, savedCourses, onToggleSaved, notify, onCourseCreated }) {
+function CoursesPage({ courses, allCourses, query, setQuery, category, setCategory, onEnroll, busy, user, go, enrolledIds, onDetails, savedCourses, onToggleSaved, notify, onCourseCreated, onOpenWorkspace }) {
   const [showCreate, setShowCreate] = useState(false);
   const [creating, setCreating] = useState(false);
   const [courseForm, setCourseForm] = useState({ code: "", title: "", description: "", category: "Development", level: "Beginner", credits: 3, capacity: 30 });
   const canCreate = user?.role === "instructor" || user?.role === "admin";
+  const searchInputRef = useRef(null);
+
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (event.key === "Escape" && showCreate) {
+        setShowCreate(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [showCreate]);
 
   async function handleCreateCourse(event) {
     event.preventDefault();
@@ -708,7 +974,22 @@ function CoursesPage({ courses, allCourses, query, setQuery, category, setCatego
         <div className="catalog-stats"><span><strong>{allCourses.length.toString().padStart(2, "0")}</strong> available courses</span><i /><span><strong>04</strong> departments</span></div>
       </div>
       <div className="catalog-toolbar">
-        <div className="search-wrap"><Icon name="search" size={19} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search courses, skills, or topics..." aria-label="Search courses" /><kbd>⌘ K</kbd></div>
+        <div className="search-wrap">
+          <Icon name="search" size={19} />
+          <input
+            ref={searchInputRef}
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Search by course code (e.g. CSE221), title, or topic..."
+            aria-label="Search courses by code, title, or topic"
+          />
+          {query && (
+            <button type="button" className="search-clear" onClick={() => setQuery("")} aria-label="Clear search">
+              <Icon name="close" size={14} />
+            </button>
+          )}
+          <kbd>⌘ K</kbd>
+        </div>
         <span className="result-count">{courses.length} {courses.length === 1 ? "course" : "courses"}</span>
         {canCreate && (
           <button type="button" className="button button-primary" onClick={() => setShowCreate(true)}>
@@ -720,22 +1001,22 @@ function CoursesPage({ courses, allCourses, query, setQuery, category, setCatego
         {categories.map((item) => <button key={item} className={category === item ? "category-pill selected" : "category-pill"} onClick={() => setCategory(item)}>{item}</button>)}
       </div>
       {courses.length > 0 ? (
-        <div className="course-grid">{courses.map((course) => <CourseCard key={course.id} course={course} onEnroll={onEnroll} busy={busy} user={user} go={go} enrolled={enrolledIds?.has(course.id)} onDetails={onDetails} saved={savedCourses.some((saved) => saved.id === course.id)} onToggleSaved={onToggleSaved} />)}</div>
+        <div className="course-grid">{courses.map((course) => <CourseCard key={course.id} course={course} onEnroll={onEnroll} busy={busy} user={user} go={go} enrolled={enrolledIds?.has(course.id)} onDetails={onDetails} saved={savedCourses.some((saved) => saved.id === course.id)} onToggleSaved={onToggleSaved} onOpenWorkspace={onOpenWorkspace} />)}</div>
       ) : <div className="empty-state"><span className="empty-icon"><Icon name="search" size={24} /></span><h3>No courses found</h3><p>Try a different search or choose another category.</p><button className="button button-outline" onClick={() => { setQuery(""); setCategory("All"); }}>Clear filters</button></div>}
 
       {showCreate && (
         <div className="modal-backdrop" onClick={() => setShowCreate(false)}>
-          <form className="modal-card" onSubmit={handleCreateCourse} onClick={(event) => event.stopPropagation()}>
-            <button type="button" className="modal-close" onClick={() => setShowCreate(false)}><Icon name="close" /></button>
+          <form className="modal-card" role="dialog" aria-modal="true" aria-label="Create a course" onSubmit={handleCreateCourse} onClick={(event) => event.stopPropagation()}>
+            <button type="button" className="modal-close" onClick={() => setShowCreate(false)} aria-label="Close"><Icon name="close" /></button>
             <span className="modal-kicker">Course catalog</span>
             <h2>Create a course</h2>
             <div className="form-grid-2">
               <label>Course code<input required placeholder="CSE310" value={courseForm.code} onChange={(e) => setCourseForm({ ...courseForm, code: e.target.value })} /></label>
-              <label>Category<select value={courseForm.category} onChange={(e) => setCourseForm({ ...courseForm, category: e.target.value })}><option>Development</option><option>Data & AI</option><option>Design</option><option>Business</option></select></label>
+              <label>Category<DropdownSelect ariaLabel="Category" value={courseForm.category} onChange={(val) => setCourseForm({ ...courseForm, category: val })} options={categories.slice(1)} /></label>
             </div>
             <label>Course title<input required placeholder="Distributed Systems" value={courseForm.title} onChange={(e) => setCourseForm({ ...courseForm, title: e.target.value })} /></label>
             <div className="form-grid-2">
-              <label>Level<select value={courseForm.level} onChange={(e) => setCourseForm({ ...courseForm, level: e.target.value })}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label>
+              <label>Level<DropdownSelect ariaLabel="Level" value={courseForm.level} onChange={(val) => setCourseForm({ ...courseForm, level: val })} options={["Beginner", "Intermediate", "Advanced"]} /></label>
               <label>Credits<input type="number" min="1" max="6" required value={courseForm.credits} onChange={(e) => setCourseForm({ ...courseForm, credits: Number(e.target.value) })} /></label>
             </div>
             <label>Capacity<input type="number" min="1" max="500" required value={courseForm.capacity} onChange={(e) => setCourseForm({ ...courseForm, capacity: Number(e.target.value) })} /></label>
@@ -748,7 +1029,7 @@ function CoursesPage({ courses, allCourses, query, setQuery, category, setCatego
   );
 }
 
-function SavedCoursesPage({ courses, user, go, onEnroll, busy, onDetails, onToggleSaved, enrolledIds }) {
+function SavedCoursesPage({ courses, user, go, onEnroll, busy, onDetails, onToggleSaved, enrolledIds, onOpenWorkspace }) {
   return (
     <section className="catalog-page page-width">
       <div className="catalog-intro">
@@ -759,7 +1040,7 @@ function SavedCoursesPage({ courses, user, go, onEnroll, busy, onDetails, onTogg
       {courses.length ? (
         <div className="course-grid saved-course-grid">{courses.map((course) => <CourseCard key={course.id} course={course} onEnroll={onEnroll}
           busy={busy} user={user} go={go} enrolled={enrolledIds.has(course.id)} onDetails={onDetails} saved
-          onToggleSaved={onToggleSaved} />)}</div>
+          onToggleSaved={onToggleSaved} onOpenWorkspace={onOpenWorkspace} />)}</div>
       ) : <div className="empty-state"><span className="empty-icon"><Icon name="heart" size={24} /></span>
         <h3>No saved courses yet</h3><p>Save courses from the catalog to keep your options in one place.</p>
         <button className="button button-outline" onClick={() => go("courses")}>Explore courses</button></div>}
@@ -767,34 +1048,84 @@ function SavedCoursesPage({ courses, user, go, onEnroll, busy, onDetails, onTogg
   );
 }
 
-function CourseCard({ course, onEnroll, busy, user, go, compact = false, enrolled = false, onDetails, saved = false, onToggleSaved }) {
+function CourseCard({ course, onEnroll, busy, user, go, compact = false, enrolled = false, onDetails, saved = false, onToggleSaved, onOpenWorkspace }) {
   const full = course.enrolled_count >= course.capacity;
+  const teachesCourse = user?.role === "instructor" && course.instructor_id === user.id;
+  const canOpenWorkspace = user?.role === "admin" || teachesCourse || (user?.role === "student" && enrolled);
   let label = "Get started";
-  if (user?.role === "student") label = enrolled ? "Enrolled · open workspace" : full ? "Course is full" : "Enroll in course";
-  else if (user) label = "Open workspace";
+  if (user?.role === "student") label = enrolled ? "Open class" : full ? "Course full" : "Enroll";
+  else if (user?.role === "admin" || teachesCourse) label = "Open class";
+  else if (user?.role === "instructor") label = "View details";
   const handleClick = () => {
     if (!user) return onEnroll(course.id);
-    if (user.role !== "student" || enrolled) return go?.("classroom");
+    if (canOpenWorkspace) return onOpenWorkspace ? onOpenWorkspace(course.id) : go?.("classroom");
+    if (user.role === "instructor" && onDetails) return onDetails(course);
     onEnroll(course.id);
   };
-  const palettes = { "Development": "card-lilac", "Data & AI": "card-blue", "Design": "card-peach", "Business": "card-green" };
+  const theme = getClassTheme();
+  const teacherName = course.instructor_name || "CoursePulse Faculty";
   return (
-    <article className={`course-card ${palettes[course.category] || "card-lilac"} ${compact ? "course-card-compact" : ""}`}>
-      <div className="course-card-top"><span className="course-category">{course.category}</span><span className="course-card-tools">
-        <span className="course-code">{course.code}</span>
-        {!compact && user && onToggleSaved && <button type="button" className={`saved-toggle ${saved ? "is-saved" : ""}`} aria-pressed={saved}
-          aria-label={saved ? `Remove ${course.title} from saved courses` : `Save ${course.title}`}
-          onClick={() => onToggleSaved(course.id)}><Icon name="heart" size={14} />{saved ? "Saved" : "Save"}</button>}
-      </span></div>
-      <div className="course-art-mark"><Icon name={course.category === "Design" ? "edit" : course.category === "Business" ? "users" : course.category === "Data & AI" ? "grid" : "book"} size={25} /></div>
-      <h3>{course.title}</h3>
-      <p className="course-description">{course.description}</p>
-      <div className="course-meta"><span><Icon name="cap" size={15} /> {course.instructor_name}</span><span>{course.credits} credits</span></div>
-      {!compact && <div className="course-meta secondary"><span>{course.level}</span><span>{course.enrolled_count}/{course.capacity} enrolled</span></div>}
-      {!compact && onDetails && <button className="text-link course-details-link" onClick={() => onDetails(course)}>View details</button>}
-      <button className="course-enroll" onClick={handleClick} disabled={busy || (user?.role === "student" && !enrolled && full)}>
-        {label} <Icon name={enrolled ? "check" : "arrow"} size={16} />
-      </button>
+    <article
+      className={`gclass-card course-catalog-card ${compact ? "course-card-compact" : ""}`}
+      style={{ "--gclass-color": theme.bg, "--gclass-tint": theme.tint }}
+    >
+      <div className="gclass-card-banner" style={{ backgroundColor: theme.bg }}>
+        <ClassroomBannerArtwork category={course.category} />
+        <button
+          type="button"
+          className="gclass-card-title"
+          onClick={() => (!compact && onDetails ? onDetails(course) : handleClick())}
+        >
+          <h2>{course.title}</h2>
+          <span>{course.code} · {course.category}</span>
+        </button>
+        <span className="gclass-card-teacher">{teacherName}</span>
+        <span className="gclass-card-avatar" aria-hidden="true">{initials(teacherName)}</span>
+      </div>
+      <div className="gclass-card-body course-catalog-body">
+        <p className="course-catalog-desc">{course.description}</p>
+        <div className="course-catalog-meta">
+          <span>{course.level} · {course.credits} credits</span>
+          {!compact && (
+            <span className={enrolled ? "status-pill status-done" : full ? "status-pill status-full" : "course-seats-text"}>
+              {enrolled ? "Enrolled" : `${course.enrolled_count}/${course.capacity} seats`}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="gclass-card-footer">
+        {!compact && user && onToggleSaved && (
+          <button
+            type="button"
+            className={`gclass-icon-btn ${saved ? "is-saved" : ""}`}
+            aria-pressed={saved}
+            title={saved ? "Remove from saved courses" : "Save course"}
+            aria-label={saved ? `Remove ${course.title} from saved courses` : `Save ${course.title}`}
+            onClick={() => onToggleSaved(course.id)}
+          >
+            <Icon name="heart" size={17} />
+          </button>
+        )}
+        {!compact && onDetails && (
+          <button
+            type="button"
+            className="gclass-icon-btn"
+            title="View course details"
+            aria-label={`View details for ${course.title}`}
+            onClick={() => onDetails(course)}
+          >
+            <Icon name="info" size={17} />
+          </button>
+        )}
+        <button
+          type="button"
+          className="gclass-card-open-link"
+          onClick={handleClick}
+          disabled={busy || (user?.role === "student" && !enrolled && full)}
+        >
+          {label} <Icon name={enrolled ? "check" : "arrow"} size={15} />
+        </button>
+      </div>
     </article>
   );
 }
@@ -962,7 +1293,7 @@ function InstructorDashboard({ user, firstName, data, onRefresh, notify, go, onO
           {data.assignments.length ? <div className="assignment-list">{data.assignments.map((item) => <button type="button" className="assignment-row assignment-review-row" key={item.id} onClick={() => reviewWork({ id: item.course_id, code: item.code, title: item.course_title }, item)} disabled={busy} aria-label={`Review ${item.title}, ${item.submission_count} turned in`}><span className="assignment-date"><strong>{new Date(item.due_date).toLocaleDateString("en", { day: "2-digit" })}</strong><small>{new Date(item.due_date).toLocaleDateString("en", { month: "short" })}</small></span><span className="assignment-info"><strong>{item.title}</strong><span>{item.course_title}</span></span><span className="assignment-review-action"><span className="status-pill">{item.submission_count} turned in</span><span className="assignment-review-link">Review <Icon name="arrow" size={13} /></span></span></button>)}</div> : <EmptyPanel title="No assignments just yet." description="Create one from any of your courses." />}
         </section>
       </div>
-      {showCourseForm && <div className="modal-backdrop" onClick={() => setShowCourseForm(false)}><form className="modal-card modal-wide" onSubmit={createCourse} onClick={(event) => event.stopPropagation()}><button type="button" className="modal-close" onClick={() => setShowCourseForm(false)}><Icon name="close" /></button><span className="modal-kicker">New course</span><h2>Create a course</h2><div className="form-grid"><label>Course code<input value={courseForm.code} onChange={(event) => setCourseForm({ ...courseForm, code: event.target.value })} required maxLength="12" placeholder="CS240" /></label><label>Course title<input value={courseForm.title} onChange={(event) => setCourseForm({ ...courseForm, title: event.target.value })} required maxLength="100" placeholder="Creative coding" /></label><label>Category<select value={courseForm.category} onChange={(event) => setCourseForm({ ...courseForm, category: event.target.value })}>{categories.slice(1).map((item) => <option key={item}>{item}</option>)}</select></label><label>Level<select value={courseForm.level} onChange={(event) => setCourseForm({ ...courseForm, level: event.target.value })}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label><label>Credits<input type="number" min="1" max="12" value={courseForm.credits} onChange={(event) => setCourseForm({ ...courseForm, credits: event.target.value })} required /></label><label>Capacity<input type="number" min="1" max="500" value={courseForm.capacity} onChange={(event) => setCourseForm({ ...courseForm, capacity: event.target.value })} required /></label><label className="full-field">Description<textarea value={courseForm.description} onChange={(event) => setCourseForm({ ...courseForm, description: event.target.value })} required maxLength="1200" placeholder="What will learners explore?" /></label></div><button className="button button-primary button-large" disabled={busy}>{busy ? "Creating…" : "Create course"} <Icon name="arrow" size={16} /></button></form></div>}
+      {showCourseForm && <div className="modal-backdrop" onClick={() => setShowCourseForm(false)}><form className="modal-card modal-wide" onSubmit={createCourse} onClick={(event) => event.stopPropagation()}><button type="button" className="modal-close" onClick={() => setShowCourseForm(false)}><Icon name="close" /></button><span className="modal-kicker">New course</span><h2>Create a course</h2><div className="form-grid"><label>Course code<input value={courseForm.code} onChange={(event) => setCourseForm({ ...courseForm, code: event.target.value })} required maxLength="12" placeholder="CS240" /></label><label>Course title<input value={courseForm.title} onChange={(event) => setCourseForm({ ...courseForm, title: event.target.value })} required maxLength="100" placeholder="Creative coding" /></label><label>Category<DropdownSelect ariaLabel="Category" value={courseForm.category} onChange={(val) => setCourseForm({ ...courseForm, category: val })} options={categories.slice(1)} /></label><label>Level<DropdownSelect ariaLabel="Level" value={courseForm.level} onChange={(val) => setCourseForm({ ...courseForm, level: val })} options={["Beginner", "Intermediate", "Advanced"]} /></label><label>Credits<input type="number" min="1" max="12" value={courseForm.credits} onChange={(event) => setCourseForm({ ...courseForm, credits: event.target.value })} required /></label><label>Capacity<input type="number" min="1" max="500" value={courseForm.capacity} onChange={(event) => setCourseForm({ ...courseForm, capacity: event.target.value })} required /></label><label className="full-field">Description<textarea value={courseForm.description} onChange={(event) => setCourseForm({ ...courseForm, description: event.target.value })} required maxLength="1200" placeholder="What will learners explore?" /></label></div><button className="button button-primary button-large" disabled={busy}>{busy ? "Creating…" : "Create course"} <Icon name="arrow" size={16} /></button></form></div>}
       {assignmentCourse && <div className="modal-backdrop" onClick={() => setAssignmentCourse(null)}><form className="modal-card" onSubmit={createAssignment} onClick={(event) => event.stopPropagation()}><button type="button" className="modal-close" onClick={() => setAssignmentCourse(null)}><Icon name="close" /></button><span className="modal-kicker">{assignmentCourse.code} · {assignmentCourse.title}</span><h2>New assignment</h2><label>Assignment title<input value={assignmentForm.title} onChange={(event) => setAssignmentForm({ ...assignmentForm, title: event.target.value })} required /></label><label>Instructions<textarea value={assignmentForm.description} onChange={(event) => setAssignmentForm({ ...assignmentForm, description: event.target.value })} required /></label><div className="form-grid"><label>Due date<input type="datetime-local" value={assignmentForm.dueDate} onChange={(event) => setAssignmentForm({ ...assignmentForm, dueDate: event.target.value })} required /></label><label>Max points<input type="number" min="1" max="1000" value={assignmentForm.maxPoints} onChange={(event) => setAssignmentForm({ ...assignmentForm, maxPoints: event.target.value })} required /></label></div><button className="button button-primary button-large" disabled={busy}>{busy ? "Publishing…" : "Publish assignment"} <Icon name="arrow" size={16} /></button></form></div>}
       <AnnouncementFeed />
       {manageCourse && <ManageCourseModal course={manageCourse} notify={notify} onClose={() => setManageCourse(null)} onChanged={onRefresh} />}
@@ -1025,9 +1356,9 @@ function AdminDashboard({ user, firstName, data, go, notify, onRefresh }) {
       <div className="dashboard-welcome"><div><h1>Admin Console, <span>{firstName}</span></h1><p>Manage platform courses and user accounts.</p></div><div className="admin-actions"><button className="button button-outline" onClick={() => setShowUserForm(true)}><Icon name="plus" size={16} /> Add account</button><button className="button button-primary" onClick={() => go("courses")}>Browse catalog <Icon name="arrow" size={16} /></button></div></div>
       <div className="dashboard-stats"><StatCard label="Students" value={data.stats.students} icon="users" tint="stat-lilac" /><StatCard label="Instructors" value={data.stats.instructors} icon="cap" tint="stat-green" /><StatCard label="Courses" value={data.stats.courses} icon="book" tint="stat-peach" /><StatCard label="Enrollments" value={data.stats.enrollments} icon="grid" tint="stat-blue" /></div>
       <section className="dashboard-panel admin-table-panel"><div className="panel-heading"><div><h2>All courses</h2></div></div><div className="table-scroll"><table><thead><tr><th>Course</th><th>Instructor</th><th>Category</th><th>Enrollment</th><th /></tr></thead><tbody>{data.courses.map((course) => <tr key={course.id}><td><strong>{course.title}</strong><small>{course.code}</small></td><td>{course.instructor_name}</td><td>{course.category}</td><td>{course.enrolled_count}/{course.capacity}</td><td><button className="text-link" onClick={() => setManageCourse(course)}>Manage</button></td></tr>)}</tbody></table></div></section>
-      <section className="dashboard-panel admin-table-panel"><div className="panel-heading"><div><h2>Accounts</h2></div><input className="table-filter" value={userFilter} onChange={(event) => setUserFilter(event.target.value)} placeholder="Filter accounts…" aria-label="Filter accounts" /></div><div className="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Joined</th><th /></tr></thead><tbody>{visibleUsers.map((account) => <tr key={account.id}><td><strong>{account.name}</strong></td><td>{account.email}</td><td>{account.id === user.id ? <span className="role-badge">{account.role} (you)</span> : <select className="role-select" value={account.role} onChange={(event) => changeRole(account, event.target.value)} aria-label={`Role for ${account.name}`}><option value="student">Student</option><option value="instructor">Instructor</option><option value="admin">Admin</option></select>}</td><td>{formatDate(account.created_at)}</td><td>{account.id !== user.id && <button className="icon-button" onClick={() => removeUser(account)} aria-label={`Delete ${account.name}`}><Icon name="trash" size={15} /></button>}</td></tr>)}</tbody></table></div></section>
+      <section className="dashboard-panel admin-table-panel"><div className="panel-heading"><div><h2>Accounts</h2></div><input className="table-filter" value={userFilter} onChange={(event) => setUserFilter(event.target.value)} placeholder="Filter accounts…" aria-label="Filter accounts" /></div><div className="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Joined</th><th /></tr></thead><tbody>{visibleUsers.map((account) => <tr key={account.id}><td><strong>{account.name}</strong></td><td>{account.email}</td><td>{account.id === user.id ? <span className="role-badge">{account.role} (you)</span> : <DropdownSelect compact className="role-select" ariaLabel={`Role for ${account.name}`} value={account.role} onChange={(val) => changeRole(account, val)} options={[{ value: "student", label: "Student" }, { value: "instructor", label: "Instructor" }, { value: "admin", label: "Admin" }]} />}</td><td>{formatDate(account.created_at)}</td><td>{account.id !== user.id && <button className="icon-button" onClick={() => removeUser(account)} aria-label={`Delete ${account.name}`}><Icon name="trash" size={15} /></button>}</td></tr>)}</tbody></table></div></section>
       {manageCourse && <ManageCourseModal course={manageCourse} notify={notify} onClose={() => setManageCourse(null)} onChanged={onRefresh} />}
-      {showUserForm && <div className="modal-backdrop" onClick={() => setShowUserForm(false)}><form className="modal-card" onSubmit={createUser} onClick={(event) => event.stopPropagation()}><button type="button" className="modal-close" onClick={() => setShowUserForm(false)}><Icon name="close" /></button><span className="modal-kicker">User account</span><h2>Create an account</h2><label>Full name<input value={userForm.name} onChange={(event) => setUserForm({ ...userForm, name: event.target.value })} required minLength="2" maxLength="80" /></label><label>Email address<input value={userForm.email} onChange={(event) => setUserForm({ ...userForm, email: event.target.value })} type="email" required /></label><label>Temporary password<input value={userForm.password} onChange={(event) => setUserForm({ ...userForm, password: event.target.value })} type="password" required minLength="8" maxLength="128" /></label><label>Role<select value={userForm.role} onChange={(event) => setUserForm({ ...userForm, role: event.target.value })}><option value="student">Student</option><option value="instructor">Instructor</option><option value="admin">Administrator</option></select></label><button className="button button-primary button-large" disabled={busy}>{busy ? "Creating…" : "Create account"} <Icon name="arrow" size={16} /></button></form></div>}
+      {showUserForm && <div className="modal-backdrop" onClick={() => setShowUserForm(false)}><form className="modal-card" onSubmit={createUser} onClick={(event) => event.stopPropagation()}><button type="button" className="modal-close" onClick={() => setShowUserForm(false)}><Icon name="close" /></button><span className="modal-kicker">User account</span><h2>Create an account</h2><label>Full name<input value={userForm.name} onChange={(event) => setUserForm({ ...userForm, name: event.target.value })} required minLength="2" maxLength="80" /></label><label>Email address<input value={userForm.email} onChange={(event) => setUserForm({ ...userForm, email: event.target.value })} type="email" required /></label><label>Temporary password<input value={userForm.password} onChange={(event) => setUserForm({ ...userForm, password: event.target.value })} type="password" required minLength="8" maxLength="128" /></label><label>Role<DropdownSelect ariaLabel="Role" value={userForm.role} onChange={(val) => setUserForm({ ...userForm, role: val })} options={[{ value: "student", label: "Student" }, { value: "instructor", label: "Instructor" }, { value: "admin", label: "Administrator" }]} /></label><button className="button button-primary button-large" disabled={busy}>{busy ? "Creating…" : "Create account"} <Icon name="arrow" size={16} /></button></form></div>}
     </section>
   );
 }
@@ -1058,7 +1389,15 @@ function PeoplePage({ go }) {
         <p>Find a learner, instructor, or administrator and visit their profile.</p>
       </div>
       <div className="people-toolbar">
-        <label className="search-wrap"><Icon name="search" size={19} /><input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search names, roles, or interests..." aria-label="Search people" /></label>
+        <label className="search-wrap">
+          <Icon name="search" size={19} />
+          <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search names, roles, or interests..." aria-label="Search people" />
+          {search && (
+            <button type="button" className="search-clear" onClick={() => setSearch("")} aria-label="Clear people search">
+              <Icon name="close" size={14} />
+            </button>
+          )}
+        </label>
         {people && <span className="result-count">{matches.length} {matches.length === 1 ? "person" : "people"}</span>}
       </div>
       {loadError ? <div className="empty-state"><span className="empty-icon"><Icon name="close" size={22} /></span><h3>Couldn’t load the community</h3><p>{loadError}</p><button className="button button-outline" onClick={loadPeople}>Try again</button></div>
@@ -1194,7 +1533,7 @@ function ProfilePage({ user, targetId, setUser, notify, go }) {
       <div className="dashboard-stats profile-stats">{statCards.map(([label, value, icon, tint]) => <StatCard key={label} label={label} value={value} icon={icon} tint={tint} />)}</div>
       {profile.role === "student" && <section className="profile-activity-grid">
         <section className="dashboard-panel profile-activity-panel">
-          <div className="panel-heading"><div><h2>Courses</h2></div>{isOwnProfile && <button type="button" className="text-link" onClick={() => go("dashboard")}>Workspace <Icon name="arrow" size={14} /></button>}</div>
+          <div className="panel-heading"><div><h2>Courses</h2></div>{isOwnProfile && <button type="button" className="text-link" onClick={() => go("classroom")}>Workspace <Icon name="arrow" size={14} /></button>}</div>
           {visibleCourses.length ? <div className="profile-course-list">{visibleCourses.map((course) =>
             <div className="profile-course-row" key={course.id}>
               <span className="profile-course-mark"><Icon name="book" size={17} /></span>
@@ -1215,7 +1554,7 @@ function ProfilePage({ user, targetId, setUser, notify, go }) {
         </section>}
       </section>}
       {profile.role === "instructor" && <section className="dashboard-panel profile-activity-panel profile-teaching-panel">
-        <div className="panel-heading"><div><h2>Courses</h2></div>{isOwnProfile && <button type="button" className="text-link" onClick={() => go("dashboard")}>Workspace <Icon name="arrow" size={14} /></button>}</div>
+        <div className="panel-heading"><div><h2>Courses</h2></div>{isOwnProfile && <button type="button" className="text-link" onClick={() => go("classroom")}>Workspace <Icon name="arrow" size={14} /></button>}</div>
         {teachingCourses.length ? <div className="profile-course-list">{teachingCourses.map((course) =>
           <div className="profile-course-row" key={course.id}>
             <span className="profile-course-mark"><Icon name="book" size={17} /></span>
@@ -1223,12 +1562,12 @@ function ProfilePage({ user, targetId, setUser, notify, go }) {
             <span className="profile-course-count">{course.learners}/{course.capacity} learners</span>
             <span className="profile-course-count">{course.assignments} assignments</span>
           </div>
-        )}</div> : <EmptyPanel title="No courses to show yet." action="Open workspace" onClick={() => go("dashboard")} />}
+        )}</div> : <EmptyPanel title="No courses to show yet." action="Open workspace" onClick={() => go("classroom")} />}
       </section>}
       {isOwnProfile && profile.role === "admin" && <section className="dashboard-panel profile-activity-panel profile-admin-note">
         <span className="profile-course-mark"><Icon name="chart" size={17} /></span>
         <div><strong>Community overview</strong><p>There are {stats.students} students and {stats.instructors} instructors across {stats.courses} courses, with {stats.enrollments} active enrollments.</p></div>
-        <button type="button" className="text-link" onClick={() => go("dashboard")}>Admin workspace <Icon name="arrow" size={14} /></button>
+        <button type="button" className="text-link" onClick={() => go("classroom")}>Admin workspace <Icon name="arrow" size={14} /></button>
       </section>}
       <section className="dashboard-panel profile-comments">
         <div className="panel-heading"><div><h2>Profile comments</h2></div><span className="row-badge">{comments?.length ?? "…"} comments</span></div>
@@ -1315,16 +1654,24 @@ function CourseDetailModal({ course: initialCourse, user, enrolled, busy, onClos
   const [course, setCourse] = useState(initialCourse);
   const [announcements, setAnnouncements] = useState([]);
   useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+  useEffect(() => {
     api(`/courses/${initialCourse.id}`).then((data) => setCourse(data.course)).catch(() => {});
-    if (user && (enrolled || user.role !== "student")) {
+    const canSeeAnnouncements = user && (user.role === "admin" || (user.role === "instructor" && initialCourse.instructor_id === user.id) || enrolled);
+    if (canSeeAnnouncements) {
       api(`/courses/${initialCourse.id}/announcements`).then((data) => setAnnouncements(data.announcements)).catch(() => setAnnouncements([]));
     }
-  }, [initialCourse.id, user, enrolled]);
+  }, [initialCourse.id, initialCourse.instructor_id, user, enrolled]);
   const full = course.enrolled_count >= course.capacity;
   const seatsLeft = Math.max(0, course.capacity - course.enrolled_count);
   return (
     <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card modal-wide" onClick={(event) => event.stopPropagation()}>
+      <div className="modal-card modal-wide" role="dialog" aria-modal="true" aria-label={course.title} onClick={(event) => event.stopPropagation()}>
         <button type="button" className="modal-close" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
         <span className="modal-kicker">{course.code} · {course.category}</span>
         <h2>{course.title}</h2>
@@ -1362,10 +1709,11 @@ function AnnouncementFeed() {
   );
 }
 
-function NotificationsMenu({ notify }) {
+function NotificationsMenu({ notify, onOpenCourse }) {
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [open, setOpen] = useState(false);
+  const menuRef = useRef(null);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -1387,6 +1735,25 @@ function NotificationsMenu({ notify }) {
     };
   }, [loadNotifications]);
 
+  useEffect(() => {
+    if (!open) return undefined;
+    const onPointerDown = (event) => {
+      if (!menuRef.current?.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    const closeOnRoute = () => setOpen(false);
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("hashchange", closeOnRoute);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("hashchange", closeOnRoute);
+    };
+  }, [open]);
+
   async function markRead(id) {
     try {
       await api(`/notifications/${id}/read`, { method: "PATCH", body: "{}" });
@@ -1402,8 +1769,16 @@ function NotificationsMenu({ notify }) {
     } catch (error) { notify(error.message); }
   }
 
+  async function handleItemClick(item) {
+    if (!item.read_at) await markRead(item.id);
+    if (item.course_id && onOpenCourse) {
+      setOpen(false);
+      onOpenCourse(item.course_id);
+    }
+  }
+
   return (
-    <div className="notification-menu">
+    <div className="notification-menu" ref={menuRef}>
       <button type="button" className={`sidebar-link notification-trigger ${open ? "active" : ""}`} aria-label={`Notifications${unreadCount ? `, ${unreadCount} unread` : ""}`} aria-expanded={open} title="Notifications" onClick={() => { setOpen((value) => !value); loadNotifications(); }}>
         <span className="sidebar-link-icon"><Icon name="bell" size={18} /></span>
         <span className="sidebar-link-label">Notifications</span>
@@ -1411,11 +1786,14 @@ function NotificationsMenu({ notify }) {
       </button>
       {open && <section className="notification-popover" aria-label="Notifications">
         <div className="notification-heading"><div><strong>Notifications</strong><small>{unreadCount ? `${unreadCount} unread` : "You're all caught up"}</small></div>
-          {unreadCount > 0 && <button type="button" className="text-link" onClick={markAllRead}>Mark all read</button>}
+          <div className="notification-heading-actions">
+            {unreadCount > 0 && <button type="button" className="text-link" onClick={markAllRead}>Mark all read</button>}
+            <button type="button" className="icon-button notification-close" onClick={() => setOpen(false)} aria-label="Close notifications"><Icon name="close" size={14} /></button>
+          </div>
         </div>
         <div className="notification-list">
           {notifications.length ? notifications.map((item) => (
-            <button type="button" className={`notification-item ${item.read_at ? "" : "unread"}`} key={item.id} onClick={() => !item.read_at && markRead(item.id)}>
+            <button type="button" className={`notification-item ${item.read_at ? "" : "unread"}`} key={item.id} onClick={() => handleItemClick(item)}>
               <span className="notification-item-icon"><Icon name="bell" size={15} /></span>
               <span className="notification-item-copy"><strong>{item.title}</strong><span>{item.message}</span><small>{formatDate(item.created_at)}</small></span>
               {!item.read_at && <span className="notification-unread-dot" />}
@@ -1506,8 +1884,8 @@ function ManageCourseModal({ course: summary, notify, onClose, onChanged }) {
           <form onSubmit={saveCourse}>
             <div className="form-grid">
               <label className="full-field">Title<input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} required maxLength="100" /></label>
-              <label>Category<select value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })}>{categories.slice(1).map((item) => <option key={item}>{item}</option>)}</select></label>
-              <label>Level<select value={form.level} onChange={(event) => setForm({ ...form, level: event.target.value })}><option>Beginner</option><option>Intermediate</option><option>Advanced</option></select></label>
+              <label>Category<DropdownSelect ariaLabel="Category" value={form.category} onChange={(val) => setForm({ ...form, category: val })} options={categories.slice(1)} /></label>
+              <label>Level<DropdownSelect ariaLabel="Level" value={form.level} onChange={(val) => setForm({ ...form, level: val })} options={["Beginner", "Intermediate", "Advanced"]} /></label>
               <label>Credits<input type="number" min="1" max="12" value={form.credits} onChange={(event) => setForm({ ...form, credits: event.target.value })} required /></label>
               <label>Capacity<input type="number" min="1" max="500" value={form.capacity} onChange={(event) => setForm({ ...form, capacity: event.target.value })} required /></label>
               <label className="full-field">Description<textarea value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} required maxLength="1200" /></label>
@@ -1541,22 +1919,551 @@ function EmptyPanel({ title, description, action, onClick }) {
   return <div className="empty-panel"><span className="empty-icon"><Icon name="book" size={20} /></span><strong>{title}</strong>{description && <p>{description}</p>}{action && <button className="text-link" onClick={onClick}>{action} <Icon name="arrow" size={14} /></button>}</div>;
 }
 
-function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, notify, go, onRefreshDashboard }) {
+const gclassBrandOrange = { bg: "#d4410b", tint: "#faece3" };
+
+function getClassTheme() {
+  return gclassBrandOrange;
+}
+
+function ClassroomBannerArtwork({ category = "Development" }) {
+  if (category === "Data & AI") {
+    return (
+      <svg className="gclass-banner-art" viewBox="0 0 280 140" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M52 24h60M52 42h44M52 60h30" strokeOpacity="0.55" />
+        {[52, 72, 92, 112].map((cx) => <circle key={`r1-${cx}`} cx={cx} cy={24} r="3.2" fill="rgba(255,255,255,0.55)" stroke="none" />)}
+        {[52, 72, 92].map((cx) => <circle key={`r2-${cx}`} cx={cx} cy={42} r="3.2" fill="rgba(255,255,255,0.55)" stroke="none" />)}
+        {[52, 72].map((cx) => <circle key={`r3-${cx}`} cx={cx} cy={60} r="3.2" fill="rgba(255,255,255,0.55)" stroke="none" />)}
+        <path d="M168 42c-12 0-20 8-20 19 0 4 1 7 3 10-4 3-6 8-6 13 0 11 9 20 20 20h5V42h-2Zm4 0c12 0 20 8 20 19 0 4-1 7-3 10 4 3 6 8 6 13 0 11-9 20-20 20h-3V42Z" />
+        <path d="M156 58h12M152 74h16M172 58h12M172 74h16M158 90h10M172 90h10" strokeOpacity="0.6" />
+        <rect x="218" y="106" width="6" height="14" rx="1" />
+        <rect x="228" y="100" width="6" height="20" rx="1" />
+        <rect x="238" y="92" width="6" height="28" rx="1" />
+        <rect x="248" y="98" width="6" height="22" rx="1" />
+      </svg>
+    );
+  }
+  if (category === "Design") {
+    return (
+      <svg className="gclass-banner-art" viewBox="0 0 280 140" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M74 62c0-22 18-38 40-38s40 16 40 38" />
+        <path d="M84 24h60" strokeOpacity="0.6" />
+        <rect x="70" y="58" width="6" height="6" fill="rgba(255,255,255,0.6)" />
+        <rect x="111" y="21" width="6" height="6" fill="rgba(255,255,255,0.6)" />
+        <rect x="151" y="58" width="6" height="6" fill="rgba(255,255,255,0.6)" />
+        <path d="M180 44c4-14 14-20 28-20s24 6 28 20" />
+        <path d="M182 24h52" strokeOpacity="0.6" />
+        <polygon points="154,54 188,68 154,82 120,68" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <polygon points="154,67 188,81 154,95 120,81" fill="rgba(255,255,255,0.14)" stroke="none" />
+        <rect x="74" y="88" width="16" height="36" rx="2" fill="rgba(255,255,255,0.2)" stroke="none" />
+        <rect x="84" y="90" width="16" height="36" rx="2" transform="rotate(24 84 126)" fill="rgba(255,255,255,0.16)" stroke="none" />
+        <rect x="92" y="96" width="16" height="36" rx="2" transform="rotate(52 92 126)" fill="rgba(255,255,255,0.12)" stroke="none" />
+        <polygon points="218,74 248,90 218,106 188,90" />
+        <path d="M188 90v28l30 16V106M248 90v28l-30 16" />
+        <path d="M198 84l30 16M208 79l30 16M198 96v28M208 101v28M228 101v28M238 96v28" strokeOpacity="0.55" />
+      </svg>
+    );
+  }
+  if (category === "Business") {
+    return (
+      <svg className="gclass-banner-art" viewBox="0 0 280 140" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M74 44l18-14 14 8 20-18M116 20h10v10" />
+        <rect x="76" y="48" width="8" height="12" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <rect x="90" y="42" width="8" height="18" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <rect x="104" y="36" width="8" height="24" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <rect x="118" y="30" width="8" height="30" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <circle cx="174" cy="40" r="8" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <circle cx="206" cy="24" r="7" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <circle cx="240" cy="44" r="9" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <path d="M132 74l18-10 18 10 18-10 14 10-24 22c-6 4-14 4-20 0l-24-22Z" />
+        <circle cx="102" cy="108" r="24" />
+        <ellipse cx="102" cy="108" rx="11" ry="24" />
+        <path d="M78 108h48M82 96h40M82 120h40" strokeOpacity="0.6" />
+        <rect x="206" y="102" width="9" height="22" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <rect x="220" y="92" width="9" height="32" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <rect x="234" y="84" width="9" height="40" fill="rgba(255,255,255,0.22)" stroke="none" />
+        <rect x="248" y="94" width="9" height="30" fill="rgba(255,255,255,0.22)" stroke="none" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="gclass-banner-art" viewBox="0 0 280 140" fill="none" stroke="rgba(255,255,255,0.45)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M214 44h36a11 11 0 0 0 2-21.8A16 16 0 0 0 221 20a13 13 0 0 0-7 24Z" />
+      <path d="M134 38l-8 8 8 8M156 38l8 8-8 8M148 35l-6 22" />
+      <circle cx="204" cy="76" r="14" strokeWidth="7" strokeOpacity="0.35" />
+      <circle cx="204" cy="76" r="8" fill="#d4410b" stroke="rgba(255,255,255,0.5)" />
+      <rect x="108" y="88" width="76" height="42" rx="4" fill="rgba(255,255,255,0.2)" stroke="none" />
+    </svg>
+  );
+}
+
+function ClassroomClassesGrid({ user, courses, dashboardAssignments, onOpenCourse, go }) {
+  const [classQuery, setClassQuery] = useState("");
+  const visibleCourses = useMemo(
+    () => courses.filter((course) => matchesCourseQuery(course, classQuery)),
+    [courses, classQuery]
+  );
+
+  return (
+    <section className="page-width gclass-classes-page">
+      <div className="gclass-classes-head">
+        <div>
+          <h1>Classes</h1>
+          <p>{user.role === "student" ? "Select a class to open its Stream, Classwork, and grades." : "Manage your active classes, post announcements, and review student work."}</p>
+        </div>
+        <div className="gclass-classes-actions">
+          {courses.length > 0 && (
+            <div className="search-wrap gclass-classes-search">
+              <Icon name="search" size={17} />
+              <input
+                value={classQuery}
+                onChange={(event) => setClassQuery(event.target.value)}
+                placeholder="Search by course code or title..."
+                aria-label="Search classes by course code or title"
+              />
+              {classQuery && (
+                <button type="button" className="search-clear" onClick={() => setClassQuery("")} aria-label="Clear class search">
+                  <Icon name="close" size={14} />
+                </button>
+              )}
+            </div>
+          )}
+          <button type="button" className="button button-soft" onClick={() => go("courses")}>
+            <Icon name="plus" size={16} /> {user.role === "student" ? "Join a class" : "Create or browse courses"}
+          </button>
+        </div>
+      </div>
+
+      {visibleCourses.length > 0 ? (
+        <div className="gclass-grid">
+          {visibleCourses.map((course) => {
+          const theme = getClassTheme();
+          const teacherName = course.instructor_name || user.name;
+          const upcoming = dashboardAssignments.filter((a) => a.course_id === course.id && !a.submitted_at).slice(0, 2);
+          return (
+            <article className="gclass-card" key={course.id} style={{ "--gclass-color": theme.bg, "--gclass-tint": theme.tint }}>
+              <div className="gclass-card-banner" style={{ backgroundColor: theme.bg }}>
+                <ClassroomBannerArtwork category={course.category} />
+                <button type="button" className="gclass-card-title" onClick={() => onOpenCourse(course.id, "stream")}>
+                  <h2>{course.title}</h2>
+                  <span>{course.code} · {course.category}</span>
+                </button>
+                <span className="gclass-card-teacher">
+                  {user.role === "student" ? teacherName : `${course.enrolled_count ?? 0} students`}
+                </span>
+                <span className="gclass-card-avatar" aria-hidden="true">{initials(teacherName)}</span>
+              </div>
+
+              <div className="gclass-card-body">
+                {user.role === "student" ? (
+                  upcoming.length ? (
+                    <div className="gclass-card-due">
+                      <small>Due soon</small>
+                      {upcoming.map((a) => (
+                        <button
+                          key={a.id}
+                          type="button"
+                          className="gclass-due-link"
+                          onClick={() => onOpenCourse(course.id, "classwork", a.id)}
+                        >
+                          <span>{formatDate(a.due_date)} — {a.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="gclass-card-empty">No work due soon</p>
+                  )
+                ) : (
+                  <div className="gclass-card-due">
+                    <small>Active overview</small>
+                    <p className="gclass-card-stat">{course.enrolled_count ?? 0} students · {course.credits} credits</p>
+                  </div>
+                )}
+              </div>
+
+              <div className="gclass-card-footer">
+                <button type="button" className="gclass-icon-btn" title="Open Classwork" aria-label={`Open ${course.title} classwork`} onClick={() => onOpenCourse(course.id, "classwork")}>
+                  <Icon name="clipboard" size={18} />
+                </button>
+                <button type="button" className="gclass-icon-btn" title="Open People" aria-label={`Open ${course.title} people`} onClick={() => onOpenCourse(course.id, "people")}>
+                  <Icon name="users" size={18} />
+                </button>
+                <button type="button" className="gclass-icon-btn" title="Open Grades" aria-label={`Open ${course.title} grades`} onClick={() => onOpenCourse(course.id, "grades")}>
+                  <Icon name="chart" size={18} />
+                </button>
+                <button type="button" className="gclass-card-open-link" onClick={() => onOpenCourse(course.id, "stream")}>
+                  Open <Icon name="arrow" size={15} />
+                </button>
+              </div>
+            </article>
+          );
+        })}
+        </div>
+      ) : (
+        <div className="empty-state">
+          <span className="empty-icon"><Icon name="search" size={24} /></span>
+          <h3>No matching classes</h3>
+          <p>No classes matched "{classQuery}". Try searching by course code (e.g. CSE221) or title.</p>
+          <button type="button" className="button button-outline" onClick={() => setClassQuery("")}>Clear search</button>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function AssignmentDetailView({
+  ws,
+  user,
+  assignment,
+  allSubmissions,
+  busy,
+  subText,
+  setSubText,
+  subFile,
+  setSubFile,
+  onSubmitAssignment,
+  onUnsubmitAssignment,
+  onDeleteAssignment,
+  gradeDrafts,
+  setGradeDrafts,
+  onSaveGrade,
+  onPreviewFile,
+  onBack,
+  initialSubTab = "instructions",
+  initialStudentId = null,
+}) {
+  const [subTab, setSubTab] = useState(ws.canManage ? initialSubTab : "instructions");
+  const [studentFilter, setStudentFilter] = useState("all");
+  const subsForAssignment = useMemo(
+    () => allSubmissions.filter((s) => s.assignment_id === assignment.id),
+    [allSubmissions, assignment.id]
+  );
+  const subByStudentId = useMemo(
+    () => new Map(subsForAssignment.map((s) => [s.student_id, s])),
+    [subsForAssignment]
+  );
+
+  const [selectedStudentId, setSelectedStudentId] = useState(() => {
+    if (initialStudentId) return initialStudentId;
+    if (subsForAssignment.length) return subsForAssignment[0].student_id;
+    return ws.classmates[0]?.id || null;
+  });
+
+  useEffect(() => {
+    if (initialStudentId) setSelectedStudentId(initialStudentId);
+  }, [initialStudentId]);
+
+  const filteredStudents = useMemo(() => {
+    return ws.classmates.filter((st) => {
+      const sub = subByStudentId.get(st.id);
+      if (studentFilter === "turned_in") return Boolean(sub && sub.grade === null);
+      if (studentFilter === "graded") return Boolean(sub && sub.grade !== null);
+      if (studentFilter === "missing") return !sub;
+      return true;
+    });
+  }, [ws.classmates, subByStudentId, studentFilter]);
+
+  const activeStudent = ws.classmates.find((st) => st.id === selectedStudentId) || filteredStudents[0] || null;
+  const activeSub = activeStudent ? subByStudentId.get(activeStudent.id) || null : null;
+  const activeDraft = activeSub
+    ? gradeDrafts[activeSub.id] || { grade: activeSub.grade ?? "", feedback: activeSub.feedback || "" }
+    : { grade: "", feedback: "" };
+
+  const turnedInCount = subsForAssignment.length;
+  const gradedCount = subsForAssignment.filter((s) => s.grade !== null).length;
+  const assignedOnlyCount = Math.max(0, ws.classmates.length - turnedInCount);
+  const mySub = assignment.my_submission;
+
+  return (
+    <div className="gclass-detail-wrap">
+      <div className="gclass-detail-nav">
+        <button type="button" className="gclass-back-btn" onClick={onBack}>
+          <Icon name="chevronLeft" size={17} /> Back to Classwork
+        </button>
+        {ws.canManage && (
+          <div className="gclass-subtabs" role="tablist">
+            <button type="button" className={`gclass-subtab ${subTab === "instructions" ? "active" : ""}`} onClick={() => setSubTab("instructions")}>
+              Instructions
+            </button>
+            <button type="button" className={`gclass-subtab ${subTab === "student_work" ? "active" : ""}`} onClick={() => setSubTab("student_work")}>
+              Student work ({turnedInCount})
+            </button>
+          </div>
+        )}
+      </div>
+
+      {(!ws.canManage || subTab === "instructions") ? (
+        <div className={`gclass-detail-grid ${ws.canManage ? "is-single" : ""}`}>
+          <div className="gclass-detail-main card-panel">
+            <div className="gclass-detail-header">
+              <span className="gclass-circle-icon"><Icon name="clipboard" size={20} /></span>
+              <div className="gclass-detail-title">
+                <h1>{assignment.title}</h1>
+                <p>{ws.instructor?.name || ws.course.instructor_name} · {assignment.topic || "General"}</p>
+              </div>
+              {ws.canManage && (
+                <button type="button" className="text-link danger-link" onClick={() => onDeleteAssignment(assignment.id)}>
+                  Delete
+                </button>
+              )}
+            </div>
+
+            <div className="gclass-detail-meta">
+              <strong>{assignment.max_points} points</strong>
+              <span>Due {formatDate(assignment.due_date, { dateStyle: "medium", timeStyle: "short" })}</span>
+            </div>
+
+            <div className="gclass-detail-divider" />
+            <p className="gclass-detail-desc">{assignment.description}</p>
+          </div>
+
+          {!ws.canManage && (
+            <aside className="gclass-your-work card-panel">
+              <div className="gclass-your-work-head">
+                <h3>Your work</h3>
+                {mySub?.grade !== null && mySub?.grade !== undefined ? (
+                  <span className="gclass-status is-graded">Graded {mySub.grade}/{assignment.max_points}</span>
+                ) : mySub ? (
+                  <span className="gclass-status is-done">Turned in</span>
+                ) : (
+                  <span className="gclass-status">Assigned</span>
+                )}
+              </div>
+
+              {mySub ? (
+                <div className="gclass-work-submitted">
+                  {mySub.content && <div className="gclass-work-note">{mySub.content}</div>}
+                  {mySub.file_name && (
+                    <div className="gclass-attachment-chip">
+                      <Icon name="doc" size={16} />
+                      <span>{mySub.file_name}</span>
+                      <button type="button" className="text-link" onClick={() => onPreviewFile({ id: mySub.id, name: mySub.file_name })}>
+                        View
+                      </button>
+                    </div>
+                  )}
+                  {mySub.feedback && (
+                    <div className="gclass-feedback-box">
+                      <small>Private feedback</small>
+                      <p>{mySub.feedback}</p>
+                    </div>
+                  )}
+                  {mySub.grade === null && (
+                    <button type="button" className="button button-outline gclass-full-btn" disabled={busy} onClick={() => onUnsubmitAssignment(assignment.id)}>
+                      Unsubmit
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <form className="gclass-work-form" onSubmit={(e) => onSubmitAssignment(assignment.id, e)}>
+                  <textarea
+                    rows={3}
+                    placeholder="Add response, link, or notes..."
+                    value={subText}
+                    onChange={(e) => setSubText(e.target.value)}
+                  />
+                  <label className="gclass-file-picker">
+                    <Icon name="plus" size={16} />
+                    <span>{subFile ? subFile.name : "Add or attach file"}</span>
+                    <input type="file" onChange={(e) => setSubFile(e.target.files?.[0] || null)} hidden />
+                  </label>
+                  {subFile && (
+                    <button type="button" className="text-link danger-link" onClick={() => setSubFile(null)}>
+                      Remove {subFile.name}
+                    </button>
+                  )}
+                  <button type="submit" className="button gclass-primary-btn gclass-full-btn" disabled={busy}>
+                    Turn in
+                  </button>
+                </form>
+              )}
+            </aside>
+          )}
+        </div>
+      ) : (
+        <div className="gclass-grader-shell">
+          <div className="gclass-grader-stats card-panel">
+            <div><strong>{turnedInCount}</strong><span>Turned in</span></div>
+            <div><strong>{assignedOnlyCount}</strong><span>Assigned</span></div>
+            <div><strong>{gradedCount}</strong><span>Graded</span></div>
+          </div>
+
+          <div className="gclass-grader-split">
+            <aside className="gclass-grader-list card-panel">
+              <div className="gclass-grader-filters">
+                {[
+                  { id: "all", label: "All" },
+                  { id: "turned_in", label: "To grade" },
+                  { id: "graded", label: "Graded" },
+                  { id: "missing", label: "Assigned" },
+                ].map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`gclass-filter-pill ${studentFilter === f.id ? "active" : ""}`}
+                    onClick={() => setStudentFilter(f.id)}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="gclass-student-list">
+                {filteredStudents.length ? filteredStudents.map((st) => {
+                  const sub = subByStudentId.get(st.id);
+                  const isSelected = activeStudent?.id === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      className={`gclass-student-item ${isSelected ? "active" : ""}`}
+                      onClick={() => setSelectedStudentId(st.id)}
+                    >
+                      <span className="avatar">{initials(st.name)}</span>
+                      <div className="gclass-student-meta">
+                        <strong>{st.name}</strong>
+                        <small>
+                          {sub?.grade !== null && sub?.grade !== undefined
+                            ? `${sub.grade} / ${assignment.max_points}`
+                            : sub ? "Turned in" : "Assigned"}
+                        </small>
+                      </div>
+                    </button>
+                  );
+                }) : <p className="muted-copy">No students in this filter.</p>}
+              </div>
+            </aside>
+
+            <div className="gclass-grader-pane card-panel">
+              {activeStudent ? (
+                <>
+                  <div className="gclass-grader-student-head">
+                    <div className="gclass-person-left">
+                      <span className="avatar">{initials(activeStudent.name)}</span>
+                      <div>
+                        <strong>{activeStudent.name}</strong>
+                        <small>{activeSub ? `Submitted ${formatDate(activeSub.submitted_at, { dateStyle: "medium", timeStyle: "short" })}` : "No submission yet"}</small>
+                      </div>
+                    </div>
+                    {activeSub && (
+                      <span className={`gclass-status ${activeSub.grade !== null ? "is-graded" : "is-done"}`}>
+                        {activeSub.grade !== null ? `Graded ${activeSub.grade}/${assignment.max_points}` : "Turned in"}
+                      </span>
+                    )}
+                  </div>
+
+                  {activeSub ? (
+                    <>
+                      {activeSub.content && (
+                        <div className="gclass-grader-text">
+                          <small>Student response</small>
+                          <p>{activeSub.content}</p>
+                        </div>
+                      )}
+
+                      {activeSub.file_name && (
+                        <div className="gclass-grader-file">
+                          <div className="gclass-grader-file-bar">
+                            <strong><Icon name="doc" size={15} /> {activeSub.file_name}</strong>
+                            <div className="row-actions">
+                              <button type="button" className="text-link" onClick={() => onPreviewFile({ id: activeSub.id, name: activeSub.file_name })}>Expand</button>
+                              <a className="text-link" href={`/api/submissions/${activeSub.id}/file?inline=1`} target="_blank" rel="noreferrer">Open in tab</a>
+                              <a className="text-link" href={`/api/submissions/${activeSub.id}/file`}>Download</a>
+                            </div>
+                          </div>
+                          {/\.(png|jpe?g|webp|gif)$/i.test(activeSub.file_name) ? (
+                            <img className="gclass-inline-img" src={`/api/submissions/${activeSub.id}/file?inline=1`} alt={activeSub.file_name} />
+                          ) : (
+                            <iframe className="gclass-inline-frame" src={`/api/submissions/${activeSub.id}/file?inline=1`} title={activeSub.file_name} />
+                          )}
+                        </div>
+                      )}
+
+                      <div className="gclass-grader-controls">
+                        <div className="gclass-grader-score-row">
+                          <label>
+                            Score (out of {assignment.max_points})
+                            <input
+                              type="number"
+                              min="0"
+                              max={assignment.max_points}
+                              value={activeDraft.grade}
+                              onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [activeSub.id]: { ...activeDraft, grade: e.target.value } }))}
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            className="button gclass-primary-btn"
+                            disabled={busy || activeDraft.grade === ""}
+                            onClick={() => onSaveGrade(activeSub.id, activeDraft.grade, activeDraft.feedback)}
+                          >
+                            Return
+                          </button>
+                        </div>
+                        <label className="gclass-grader-feedback-field">
+                          Private feedback
+                          <textarea
+                            rows={2}
+                            placeholder="Add private comment for student..."
+                            value={activeDraft.feedback}
+                            onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [activeSub.id]: { ...activeDraft, feedback: e.target.value } }))}
+                          />
+                        </label>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="gclass-no-submission">
+                      <p className="muted-copy">{activeStudent.name} has not turned in work for this assignment yet.</p>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <p className="muted-copy">Select a student on the left to inspect and grade their submission.</p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ClassroomWorkspace({ user, courses, dashboardAssignments = [], selectedCourseId, onSelectCourse, notify, go, onRefreshDashboard }) {
   const confirm = useConfirm();
-  const activeId = selectedCourseId || courses[0]?.id || null;
   const [tab, setTab] = useState("stream");
   const [ws, setWs] = useState(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [showInfo, setShowInfo] = useState(false);
+  const [rightCollapsed, setRightCollapsed] = useState(() => {
+    try { return window.localStorage.getItem("coursepulse_right_sidebar") !== "expanded"; }
+    catch { return true; }
+  });
+
+  function toggleRightSidebar() {
+    setRightCollapsed((prev) => {
+      const next = !prev;
+      try { window.localStorage.setItem("coursepulse_right_sidebar", next ? "collapsed" : "expanded"); } catch {}
+      return next;
+    });
+  }
 
   // Stream state
+  const [composerOpen, setComposerOpen] = useState(false);
   const [annTitle, setAnnTitle] = useState("");
   const [annBody, setAnnBody] = useState("");
   const [commentDrafts, setCommentDrafts] = useState({});
+  const [expandedComments, setExpandedComments] = useState({});
 
-  // Classwork state
-  const [createKind, setCreateKind] = useState(null); // "assignment" | "material" | null
+  // Classwork & Assignment detail state
+  const [createMenuOpen, setCreateMenuOpen] = useState(false);
+  const [createKind, setCreateKind] = useState(null);
+  const [activeTopic, setActiveTopic] = useState("All");
+  const [workFilter, setWorkFilter] = useState("all");
   const [expandedId, setExpandedId] = useState(null);
+  const [detailAssignmentId, setDetailAssignmentId] = useState(null);
+  const [detailInitialTab, setDetailInitialTab] = useState("instructions");
+  const [detailInitialStudentId, setDetailInitialStudentId] = useState(null);
+
   const [hwForm, setHwForm] = useState({ title: "", description: "", dueDate: "", maxPoints: 100, topic: "General" });
   const [matForm, setMatForm] = useState({ title: "", description: "", resourceUrl: "", topic: "General" });
   const [subText, setSubText] = useState("");
@@ -1566,6 +2473,36 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
   const [allSubmissions, setAllSubmissions] = useState([]);
   const [gradeDrafts, setGradeDrafts] = useState({});
   const [previewFile, setPreviewFile] = useState(null);
+  const [copiedCode, setCopiedCode] = useState(false);
+
+  const activeId = selectedCourseId || null;
+  const queuedAssignmentRef = useRef(null);
+  const createMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!previewFile) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setPreviewFile(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [previewFile]);
+
+  useEffect(() => {
+    if (!createMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!createMenuRef.current?.contains(event.target)) setCreateMenuOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setCreateMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [createMenuOpen]);
 
   const loadWorkspace = useCallback(async () => {
     if (!activeId) { setWs(null); return; }
@@ -1587,19 +2524,110 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
     }
   }, [activeId, notify]);
 
-  useEffect(() => { loadWorkspace(); }, [loadWorkspace]);
+  useEffect(() => {
+    const queued = queuedAssignmentRef.current;
+    queuedAssignmentRef.current = null;
+    setDetailAssignmentId(queued ?? null);
+    setExpandedId(null);
+    setActiveTopic("All");
+    setCreateKind(null);
+    setCreateMenuOpen(false);
+    setComposerOpen(false);
+    setSubText("");
+    setSubFile(null);
+    loadWorkspace();
+  }, [loadWorkspace]);
+
+  const topics = useMemo(() => {
+    if (!ws) return [];
+    const set = new Set(["General"]);
+    ws.assignments.forEach((a) => set.add(a.topic || "General"));
+    ws.materials.forEach((m) => set.add(m.topic || "General"));
+    return Array.from(set);
+  }, [ws]);
+
+  const streamFeed = useMemo(() => {
+    if (!ws) return [];
+    const teacherName = ws.instructor?.name || ws.course.instructor_name;
+    const items = [
+      ...ws.stream.map((post) => ({ kind: "announcement", sortAt: post.created_at, id: `ann-${post.id}`, data: post })),
+      ...ws.assignments.map((a) => ({ kind: "assignment", sortAt: a.created_at, id: `hw-${a.id}`, author: teacherName, data: a })),
+      ...ws.materials.map((m) => ({ kind: "material", sortAt: m.created_at, id: `mat-${m.id}`, author: m.author_name || teacherName, data: m })),
+    ];
+    return items.sort((a, b) => new Date(b.sortAt).getTime() - new Date(a.sortAt).getTime());
+  }, [ws]);
 
   if (!courses.length) {
     return (
       <section className="page-width classroom-page">
         <EmptyPanel
           title={user.role === "student" ? "No enrolled classes yet." : "No classes assigned yet."}
-          description={user.role === "student" ? "Enroll in a course from the catalog to open its Classroom workspace." : "Create a course from your Workspace to start teaching."}
-          action={user.role === "student" ? "Browse courses" : "Go to Workspace"}
+          description={user.role === "student" ? "Join a course from the catalog to open Google Classroom." : "Create a course from Courses to start teaching."}
+          action={user.role === "student" ? "Browse courses" : "Go to Courses"}
           onClick={() => go("courses")}
         />
       </section>
     );
+  }
+
+  function handleOpenCourse(courseId, nextTab = "stream", nextAssignmentId = null) {
+    queuedAssignmentRef.current = nextAssignmentId;
+    onSelectCourse(courseId);
+    setTab(nextTab);
+    setDetailAssignmentId(nextAssignmentId);
+  }
+
+  function openAssignmentDetail(assignmentId, subTab = "instructions", studentId = null) {
+    setTab("classwork");
+    setDetailInitialTab(subTab);
+    setDetailInitialStudentId(studentId);
+    setDetailAssignmentId(assignmentId);
+    setSubText("");
+    setSubFile(null);
+  }
+
+  if (!activeId) {
+    return (
+      <ClassroomClassesGrid
+        user={user}
+        courses={courses}
+        dashboardAssignments={dashboardAssignments}
+        onOpenCourse={handleOpenCourse}
+        go={go}
+      />
+    );
+  }
+
+  const courseIndex = courses.findIndex((c) => c.id === activeId);
+  const theme = getClassTheme(ws?.course || courses[Math.max(0, courseIndex)], Math.max(0, courseIndex));
+  const detailAssignment = detailAssignmentId ? ws?.assignments.find((a) => a.id === detailAssignmentId) : null;
+
+  async function copyClassCode(code) {
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied && typeof document !== "undefined") {
+      try {
+        const el = document.createElement("textarea");
+        el.value = code;
+        el.setAttribute("readonly", "");
+        el.style.position = "fixed";
+        el.style.opacity = "0";
+        document.body.appendChild(el);
+        el.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(el);
+      } catch {}
+    }
+    setCopiedCode(true);
+    window.setTimeout(() => setCopiedCode(false), 2000);
+    notify(copied ? `Class code ${code} copied.` : `Class code: ${code}`);
   }
 
   async function postAnnouncement(event) {
@@ -1613,6 +2641,7 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
       });
       setAnnTitle("");
       setAnnBody("");
+      setComposerOpen(false);
       notify("Announcement posted to Stream.");
       await loadWorkspace();
     } catch (error) { notify(error.message); }
@@ -1639,6 +2668,7 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
         body: JSON.stringify({ body: text }),
       });
       setCommentDrafts((prev) => ({ ...prev, [announcementId]: "" }));
+      setExpandedComments((prev) => ({ ...prev, [announcementId]: true }));
       await loadWorkspace();
     } catch (error) { notify(error.message); }
     finally { setBusy(false); }
@@ -1661,7 +2691,7 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
       });
       setHwForm({ title: "", description: "", dueDate: "", maxPoints: 100, topic: "General" });
       setCreateKind(null);
-      notify("Assignment published to Classwork.");
+      notify("Assignment posted to Classwork.");
       await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
     } catch (error) { notify(error.message); }
     finally { setBusy(false); }
@@ -1672,6 +2702,7 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
     if (!ok) return;
     try {
       await api(`/assignments/${id}`, { method: "DELETE" });
+      if (detailAssignmentId === id) setDetailAssignmentId(null);
       await Promise.all([loadWorkspace(), onRefreshDashboard?.()]);
     } catch (error) { notify(error.message); }
   }
@@ -1686,7 +2717,7 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
       });
       setMatForm({ title: "", description: "", resourceUrl: "", topic: "General" });
       setCreateKind(null);
-      notify("Material added to Classwork.");
+      notify("Material posted to Classwork.");
       await loadWorkspace();
     } catch (error) { notify(error.message); }
     finally { setBusy(false); }
@@ -1738,7 +2769,7 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
         method: "PATCH",
         body: JSON.stringify({ grade: Number(grade), feedback: feedback || "" }),
       });
-      notify("Grade saved.");
+      notify("Grade returned to student.");
       await loadWorkspace();
     } catch (error) { notify(error.message); }
     finally { setBusy(false); }
@@ -1754,469 +2785,784 @@ function ClassroomWorkspace({ user, courses, selectedCourseId, onSelectCourse, n
     } catch (error) { notify(error.message); }
   }
 
-  const topics = useMemo(() => {
-    if (!ws) return [];
-    const set = new Set(["General"]);
-    ws.assignments.forEach((a) => set.add(a.topic || "General"));
-    ws.materials.forEach((m) => set.add(m.topic || "General"));
-    return Array.from(set);
-  }, [ws]);
+  const filteredTopics = activeTopic === "All" ? topics : topics.filter((t) => t === activeTopic);
+
+  const rightSections = [
+    { id: "stream", label: "Stream", icon: "stream" },
+    { id: "classwork", label: "Classwork", icon: "clipboard" },
+    { id: "people", label: "People", icon: "users" },
+    { id: "grades", label: "Grades", icon: "chart" },
+  ];
 
   return (
-    <section className="page-width classroom-page">
-      <div className="classroom-topbar">
-        <div className="classroom-switcher">
-          <label htmlFor="classroom-course-select">Class</label>
-          <select
-            id="classroom-course-select"
-            value={activeId || ""}
-            onChange={(e) => onSelectCourse(Number(e.target.value))}
-          >
-            {courses.map((c) => (
-              <option key={c.id} value={c.id}>{c.code} — {c.title}</option>
+    <section className="gclass-view gclass-shell" style={{ "--gclass-color": theme.bg, "--gclass-tint": theme.tint }}>
+      <div className="gclass-main">
+        <div className="gclass-mobile-bar">
+          <button type="button" className="gclass-all-btn" onClick={() => { onSelectCourse(null); setDetailAssignmentId(null); }}>
+            <Icon name="grid" size={16} /> Classes
+          </button>
+          <DropdownSelect
+            compact
+            ariaLabel="Switch class"
+            className="gclass-course-select"
+            value={activeId}
+            minMenuWidth={240}
+            onChange={(val) => { onSelectCourse(Number(val)); setDetailAssignmentId(null); }}
+            options={courses.map((c) => ({ value: c.id, badge: c.code, label: c.title }))}
+          />
+          <div className="gclass-mobile-tabs">
+            {rightSections.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`gclass-filter-pill ${tab === t.id && !detailAssignmentId ? "active" : ""}`}
+                onClick={() => { setTab(t.id); setDetailAssignmentId(null); }}
+              >
+                {t.label}
+              </button>
             ))}
-          </select>
+          </div>
         </div>
-        <nav className="classroom-tabs" aria-label="Classroom sections">
-          {[
-            { id: "stream", label: "Stream" },
-            { id: "classwork", label: "Classwork" },
-            { id: "people", label: "People" },
-            { id: "grades", label: "Grades" },
-          ].map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              className={`classroom-tab ${tab === t.id ? "active" : ""}`}
-              onClick={() => setTab(t.id)}
-            >
-              {t.label}
-            </button>
-          ))}
-        </nav>
-      </div>
 
-      {loading && !ws ? (
-        <div className="loading-card">Loading classroom…</div>
-      ) : ws && (
-        <>
-          <header className="classroom-banner">
-            <div className="classroom-banner-main">
-              <span className="classroom-code">{ws.course.code} · {ws.course.category}</span>
-              <h1>{ws.course.title}</h1>
-              <p>Instructor: {ws.instructor?.name || ws.course.instructor_name} · {ws.course.level} · {ws.course.credits} credits</p>
-            </div>
-            <div className="classroom-banner-meta">
-              <div><strong>{ws.classmates.length}</strong><span>Students</span></div>
-              <div><strong>{ws.assignments.length}</strong><span>Assignments</span></div>
-              <div><strong>{ws.materials.length}</strong><span>Materials</span></div>
-              {ws.canManage && (
-                <div><strong>{allSubmissions.filter((s) => s.grade === null).length}</strong><span>To grade</span></div>
-              )}
-            </div>
-          </header>
+        <div className="page-width gclass-container">
+        {loading && !ws ? (
+          <div className="loading-card">Loading classroom…</div>
+        ) : ws && detailAssignment ? (
+          <AssignmentDetailView
+            ws={ws}
+            user={user}
+            assignment={detailAssignment}
+            allSubmissions={allSubmissions}
+            busy={busy}
+            subText={subText}
+            setSubText={setSubText}
+            subFile={subFile}
+            setSubFile={setSubFile}
+            onSubmitAssignment={submitAssignment}
+            onUnsubmitAssignment={unsubmitAssignment}
+            onDeleteAssignment={deleteAssignment}
+            gradeDrafts={gradeDrafts}
+            setGradeDrafts={setGradeDrafts}
+            onSaveGrade={saveGrade}
+            onPreviewFile={setPreviewFile}
+            onBack={() => setDetailAssignmentId(null)}
+            initialSubTab={detailInitialTab}
+            initialStudentId={detailInitialStudentId}
+          />
+        ) : ws && (
+          <>
+            {tab === "stream" && (
+              <div className="gclass-stream-shell">
+                <header className="gclass-banner" style={{ backgroundColor: theme.bg }}>
+                  <ClassroomBannerArtwork category={ws.course.category} />
+                  <div className="gclass-banner-content">
+                    <h1>{ws.course.title}</h1>
+                    <p>{ws.course.code} · {ws.course.category} · {ws.course.level} · {ws.course.credits} credits</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="gclass-banner-info-btn"
+                    onClick={() => setShowInfo((v) => !v)}
+                    aria-label="Class details"
+                    title="Class details"
+                  >
+                    <Icon name="info" size={18} />
+                  </button>
+                </header>
 
-          {tab === "stream" && (
-            <div className={`classroom-stream-grid ${ws.canManage ? "is-single" : ""}`}>
-              {!ws.canManage && (
-                <aside className="classroom-upcoming card-panel">
-                  <h3>Upcoming</h3>
-                  {ws.assignments.filter((a) => !a.my_submission).length ? (
-                    <ul className="upcoming-list">
-                      {ws.assignments.filter((a) => !a.my_submission).slice(0, 4).map((a) => (
-                        <li key={a.id}>
-                          <button type="button" className="text-link" onClick={() => { setTab("classwork"); setExpandedId(a.id); }}>
-                            {a.title}
+                {showInfo && (
+                  <div className="gclass-info-drawer card-panel">
+                    <div><strong>Instructor</strong><span>{ws.instructor?.name || ws.course.instructor_name}</span></div>
+                    <div><strong>Category</strong><span>{ws.course.category} · {ws.course.level}</span></div>
+                    <div><strong>Enrolled</strong><span>{ws.classmates.length} / {ws.course.capacity} students</span></div>
+                    {ws.course.description && <p className="gclass-info-desc">{ws.course.description}</p>}
+                  </div>
+                )}
+
+                <div className="gclass-stream-grid">
+                  <aside className="gclass-rail">
+                    <div className="card-panel gclass-rail-card">
+                      <div className="gclass-rail-head">
+                        <span>Class code</span>
+                        <button type="button" className={`gclass-icon-btn ${copiedCode ? "is-active" : ""}`} onClick={() => copyClassCode(ws.course.code)} title={copiedCode ? "Copied" : "Copy class code"} aria-label={copiedCode ? "Class code copied" : "Copy class code"}>
+                          <Icon name={copiedCode ? "check" : "copy"} size={15} />
+                        </button>
+                      </div>
+                      <strong className="gclass-code-display">{ws.course.code}</strong>
+                    </div>
+
+                    <div className="card-panel gclass-rail-card">
+                      <h3>{ws.canManage ? "To review" : "Upcoming"}</h3>
+                      {ws.canManage ? (
+                        <div className="gclass-review-summary">
+                          <p><strong>{allSubmissions.filter((s) => s.grade === null).length}</strong> submissions waiting to be graded across {ws.assignments.length} assignments.</p>
+                          <button type="button" className="text-link" onClick={() => setTab("grades")}>Open Gradebook</button>
+                        </div>
+                      ) : ws.assignments.filter((a) => !a.my_submission).length ? (
+                        <>
+                          <ul className="upcoming-list">
+                            {ws.assignments.filter((a) => !a.my_submission).slice(0, 4).map((a) => (
+                              <li key={a.id}>
+                                <small>Due {formatDate(a.due_date)}</small>
+                                <button type="button" className="text-link" onClick={() => openAssignmentDetail(a.id)}>
+                                  {a.title}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                          <div className="gclass-rail-foot">
+                            <button type="button" className="text-link" onClick={() => setTab("classwork")}>View all</button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <p className="muted-copy">Woohoo, no work due soon!</p>
+                          <div className="gclass-rail-foot">
+                            <button type="button" className="text-link" onClick={() => setTab("classwork")}>View all</button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </aside>
+
+                  <div className="gclass-stream-main">
+                    {ws.canManage && (
+                      composerOpen ? (
+                        <form className="card-panel gclass-composer" onSubmit={postAnnouncement}>
+                          <input
+                            type="text"
+                            placeholder="Announcement title"
+                            value={annTitle}
+                            onChange={(e) => setAnnTitle(e.target.value)}
+                            required
+                          />
+                          <textarea
+                            placeholder="Announce something to your class"
+                            value={annBody}
+                            onChange={(e) => setAnnBody(e.target.value)}
+                            rows={3}
+                            required
+                          />
+                          <div className="composer-actions">
+                            <button type="button" className="button button-soft" onClick={() => setComposerOpen(false)}>Cancel</button>
+                            <button type="submit" className="button gclass-primary-btn" disabled={busy}>Post</button>
+                          </div>
+                        </form>
+                      ) : (
+                        <button type="button" className="card-panel gclass-composer-trigger" onClick={() => setComposerOpen(true)}>
+                          <span className="avatar">{initials(user.name)}</span>
+                          <span>Announce something to your class</span>
+                        </button>
+                      )
+                    )}
+
+                    {streamFeed.length ? streamFeed.map((item) => {
+                      if (item.kind === "assignment") {
+                        const a = item.data;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="card-panel gclass-stream-activity"
+                            onClick={() => openAssignmentDetail(a.id)}
+                          >
+                            <span className="gclass-circle-icon"><Icon name="clipboard" size={18} /></span>
+                            <div className="gclass-activity-text">
+                              <strong>{item.author} posted a new assignment: {a.title}</strong>
+                              <small>{formatDate(a.created_at)} · Due {formatDate(a.due_date)}</small>
+                            </div>
                           </button>
-                          <small>Due {new Date(a.due_date).toLocaleDateString()}</small>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : <p className="muted-copy">Woohoo, no work due soon.</p>}
-                </aside>
-              )}
+                        );
+                      }
 
-              <div className="classroom-stream-main">
-                {ws.canManage && (
-                  <form className="card-panel stream-composer" onSubmit={postAnnouncement}>
-                    <input
-                      type="text"
-                      placeholder="Announcement title…"
-                      value={annTitle}
-                      onChange={(e) => setAnnTitle(e.target.value)}
-                      required
-                    />
-                    <textarea
-                      placeholder="Announce something to your class…"
-                      value={annBody}
-                      onChange={(e) => setAnnBody(e.target.value)}
-                      rows={3}
-                      required
-                    />
+                      if (item.kind === "material") {
+                        const m = item.data;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            className="card-panel gclass-stream-activity"
+                            onClick={() => setTab("classwork")}
+                          >
+                            <span className="gclass-circle-icon is-material"><Icon name="doc" size={18} /></span>
+                            <div className="gclass-activity-text">
+                              <strong>{item.author} posted a new material: {m.title}</strong>
+                              <small>{formatDate(m.created_at)}</small>
+                            </div>
+                          </button>
+                        );
+                      }
+
+                      const post = item.data;
+                      const commentsCollapsed = expandedComments[post.id] === false;
+                      const visibleComments = commentsCollapsed ? [] : post.comments;
+
+                      return (
+                        <article className="card-panel gclass-stream-post" key={item.id}>
+                          <div className="stream-post-head">
+                            <div className="avatar">{initials(post.author_name)}</div>
+                            <div>
+                              <strong>{post.author_name}</strong>
+                              <small>{formatDate(post.created_at, { dateStyle: "medium", timeStyle: "short" })}</small>
+                            </div>
+                            {ws.canManage && (
+                              <button type="button" className="icon-button" onClick={() => deleteAnnouncement(post.id)} aria-label="Delete announcement">
+                                <Icon name="close" size={15} />
+                              </button>
+                            )}
+                          </div>
+                          <h4>{post.title}</h4>
+                          <p className="stream-post-body">{post.body}</p>
+
+                          <div className="stream-comments">
+                            {post.comments.length > 0 && (
+                              <button
+                                type="button"
+                                className="gclass-comments-toggle"
+                                aria-expanded={!commentsCollapsed}
+                                onClick={() => setExpandedComments((prev) => ({ ...prev, [post.id]: commentsCollapsed }))}
+                              >
+                                <Icon name="users" size={14} /> {post.comments.length} class comment{post.comments.length === 1 ? "" : "s"}
+                              </button>
+                            )}
+                            {visibleComments.map((c) => (
+                              <div className="stream-comment" key={c.id}>
+                                <div className="avatar">{initials(c.author_name)}</div>
+                                <div className="stream-comment-body">
+                                  <div className="stream-comment-meta">
+                                    <strong>{c.author_name}</strong>
+                                    <small>{formatDate(c.created_at, { dateStyle: "medium", timeStyle: "short" })}</small>
+                                    {(c.user_id === user.id || ws.canManage) && (
+                                      <button type="button" className="text-link danger-link" onClick={() => deleteComment(c.id)}>Delete</button>
+                                    )}
+                                  </div>
+                                  <p>{c.body}</p>
+                                </div>
+                              </div>
+                            ))}
+                            <form className="gclass-comment-form" onSubmit={(e) => postComment(post.id, e)}>
+                              <span className="avatar">{initials(user.name)}</span>
+                              <input
+                                type="text"
+                                placeholder="Add class comment…"
+                                value={commentDrafts[post.id] || ""}
+                                onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))}
+                              />
+                              <button type="submit" className="gclass-send-btn" disabled={busy || !(commentDrafts[post.id] || "").trim()} aria-label="Post comment">
+                                <Icon name="send" size={16} />
+                              </button>
+                            </form>
+                          </div>
+                        </article>
+                      );
+                    }) : (
+                      <EmptyPanel title="No posts in Stream yet." description="Announcements, assignments, and materials will appear here." />
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "classwork" && (
+              <div className="gclass-classwork-shell">
+                <div className="gclass-classwork-toolbar">
+                  {ws.canManage ? (
+                    <div className="gclass-create-wrap" ref={createMenuRef}>
+                      <button
+                        type="button"
+                        className={`button gclass-create-btn ${createMenuOpen ? "is-open" : ""}`}
+                        aria-haspopup="menu"
+                        aria-expanded={createMenuOpen}
+                        onClick={() => setCreateMenuOpen((v) => !v)}
+                      >
+                        <Icon name="plus" size={17} /> Create <Icon name="chevronDown" size={14} />
+                      </button>
+                      {createMenuOpen && (
+                        <div className="gclass-create-menu" role="menu">
+                          <button type="button" role="menuitem" onClick={() => { setCreateKind("assignment"); setCreateMenuOpen(false); }}>
+                            <span className="gclass-create-menu-icon"><Icon name="clipboard" size={15} /></span>
+                            <span>Assignment</span>
+                          </button>
+                          <button type="button" role="menuitem" onClick={() => { setCreateKind("material"); setCreateMenuOpen(false); }}>
+                            <span className="gclass-create-menu-icon"><Icon name="doc" size={15} /></span>
+                            <span>Material</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="gclass-work-filters">
+                      {[
+                        { id: "all", label: "All work" },
+                        { id: "assigned", label: "Assigned" },
+                        { id: "turned_in", label: "Turned in" },
+                        { id: "graded", label: "Graded" },
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          className={`gclass-filter-pill ${workFilter === f.id ? "active" : ""}`}
+                          onClick={() => setWorkFilter(f.id)}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {createKind === "assignment" && ws.canManage && (
+                  <form className="card-panel classwork-form" onSubmit={createAssignment}>
+                    <h3>Create Assignment</h3>
+                    <div className="form-grid-2">
+                      <label>Title<input required value={hwForm.title} onChange={(e) => setHwForm({ ...hwForm, title: e.target.value })} /></label>
+                      <label>Topic<input value={hwForm.topic} onChange={(e) => setHwForm({ ...hwForm, topic: e.target.value })} placeholder="General" /></label>
+                      <label>Due date<input type="datetime-local" required value={hwForm.dueDate} onChange={(e) => setHwForm({ ...hwForm, dueDate: e.target.value })} /></label>
+                      <label>Points<input type="number" min="1" max="1000" required value={hwForm.maxPoints} onChange={(e) => setHwForm({ ...hwForm, maxPoints: e.target.value })} /></label>
+                    </div>
+                    <label>Instructions<textarea required rows={3} value={hwForm.description} onChange={(e) => setHwForm({ ...hwForm, description: e.target.value })} /></label>
                     <div className="composer-actions">
-                      <button type="submit" className="button button-primary" disabled={busy}>Post to Stream</button>
+                      <button type="button" className="button button-soft" onClick={() => setCreateKind(null)}>Cancel</button>
+                      <button type="submit" className="button gclass-primary-btn" disabled={busy}>Assign</button>
                     </div>
                   </form>
                 )}
 
-                {ws.stream.length ? ws.stream.map((post) => (
-                  <article className="card-panel stream-post" key={post.id}>
-                    <div className="stream-post-head">
-                      <div className="avatar">{post.author_name.slice(0, 2).toUpperCase()}</div>
+                {createKind === "material" && ws.canManage && (
+                  <form className="card-panel classwork-form" onSubmit={createMaterial}>
+                    <h3>Create Material</h3>
+                    <div className="form-grid-2">
+                      <label>Title<input required value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} /></label>
+                      <label>Topic<input value={matForm.topic} onChange={(e) => setMatForm({ ...matForm, topic: e.target.value })} placeholder="General" /></label>
+                    </div>
+                    <label>Resource URL (optional)<input type="url" placeholder="https://…" value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} /></label>
+                    <label>Description<textarea rows={2} value={matForm.description} onChange={(e) => setMatForm({ ...matForm, description: e.target.value })} /></label>
+                    <div className="composer-actions">
+                      <button type="button" className="button button-soft" onClick={() => setCreateKind(null)}>Cancel</button>
+                      <button type="submit" className="button gclass-primary-btn" disabled={busy}>Post</button>
+                    </div>
+                  </form>
+                )}
+
+                <div className="gclass-classwork-layout">
+                  <aside className="gclass-topic-rail">
+                    <button type="button" className={`gclass-topic-link ${activeTopic === "All" ? "active" : ""}`} onClick={() => setActiveTopic("All")}>
+                      All topics
+                    </button>
+                    {topics.map((topic) => (
+                      <button
+                        key={topic}
+                        type="button"
+                        className={`gclass-topic-link ${activeTopic === topic ? "active" : ""}`}
+                        onClick={() => setActiveTopic(topic)}
+                      >
+                        {topic}
+                      </button>
+                    ))}
+                  </aside>
+
+                  <div className="gclass-classwork-main">
+                    {filteredTopics.map((topic) => {
+                      const topicAssignments = ws.assignments.filter((a) => {
+                        if ((a.topic || "General") !== topic) return false;
+                        if (ws.canManage || workFilter === "all") return true;
+                        const s = a.my_submission;
+                        if (workFilter === "assigned") return !s;
+                        if (workFilter === "turned_in") return Boolean(s && s.grade === null);
+                        if (workFilter === "graded") return Boolean(s && s.grade !== null);
+                        return true;
+                      });
+                      const topicMaterials = (ws.canManage || workFilter === "all")
+                        ? ws.materials.filter((m) => (m.topic || "General") === topic)
+                        : [];
+                      if (!topicAssignments.length && !topicMaterials.length) return null;
+
+                      return (
+                        <section className="gclass-topic-section" key={topic}>
+                          <h2 className="gclass-topic-heading">{topic}</h2>
+
+                          <div className="gclass-topic-list">
+                            {topicMaterials.map((m) => {
+                              const isMatOpen = expandedId === `mat-${m.id}`;
+                              return (
+                                <div className={`gclass-work-row ${isMatOpen ? "is-open" : ""}`} key={`mat-${m.id}`}>
+                                  <button type="button" className="gclass-work-row-head" onClick={() => setExpandedId(isMatOpen ? null : `mat-${m.id}`)}>
+                                    <span className="gclass-circle-icon is-material"><Icon name="doc" size={16} /></span>
+                                    <strong className="gclass-work-title">{m.title}</strong>
+                                    <span className="gclass-work-meta">Posted {formatDate(m.created_at)}</span>
+                                  </button>
+                                  {isMatOpen && (
+                                    <div className="gclass-work-row-body">
+                                      {m.description && <p>{m.description}</p>}
+                                      <div className="gclass-work-row-foot">
+                                        {m.resource_url && (
+                                          <a className="button button-soft" href={m.resource_url} target="_blank" rel="noreferrer">Open material</a>
+                                        )}
+                                        {ws.canManage && (
+                                          <button type="button" className="text-link danger-link" onClick={() => deleteMaterial(m.id)}>Delete</button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+
+                            {topicAssignments.map((a) => {
+                              const isOpen = expandedId === `hw-${a.id}`;
+                              const mySub = a.my_submission;
+                              return (
+                                <div className={`gclass-work-row ${isOpen ? "is-open" : ""}`} key={`hw-${a.id}`}>
+                                  <button type="button" className="gclass-work-row-head" onClick={() => setExpandedId(isOpen ? null : `hw-${a.id}`)}>
+                                    <span className="gclass-circle-icon"><Icon name="clipboard" size={16} /></span>
+                                    <strong className="gclass-work-title">{a.title}</strong>
+                                    <span className="gclass-work-meta">Due {formatDate(a.due_date)}</span>
+                                    {ws.canManage ? (
+                                      <span className="gclass-status">{a.submission_count} turned in</span>
+                                    ) : mySub?.grade !== null && mySub?.grade !== undefined ? (
+                                      <span className="gclass-status is-graded">{mySub.grade}/{a.max_points}</span>
+                                    ) : mySub ? (
+                                      <span className="gclass-status is-done">Turned in</span>
+                                    ) : (
+                                      <span className="gclass-status">Assigned</span>
+                                    )}
+                                  </button>
+
+                                  {isOpen && (
+                                    <div className="gclass-work-row-body">
+                                      <p>{a.description}</p>
+                                      {ws.canManage && (
+                                        <div className="gclass-mini-stats">
+                                          <div><strong>{a.submission_count}</strong><span>Turned in</span></div>
+                                          <div><strong>{Math.max(0, ws.classmates.length - a.submission_count)}</strong><span>Assigned</span></div>
+                                          <div><strong>{a.graded_count}</strong><span>Graded</span></div>
+                                        </div>
+                                      )}
+                                      <div className="gclass-work-row-foot">
+                                        <button type="button" className="text-link gclass-open-detail-link" onClick={() => openAssignmentDetail(a.id, ws.canManage ? "student_work" : "instructions")}>
+                                          {ws.canManage ? "View instructions & review work" : "View assignment"}
+                                        </button>
+                                        {ws.canManage && (
+                                          <button type="button" className="text-link danger-link" onClick={() => deleteAssignment(a.id)}>Delete</button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </section>
+                      );
+                    })}
+
+                    {!ws.assignments.length && !ws.materials.length && (
+                      <EmptyPanel title="No classwork yet." description="Assignments and materials posted for this class will appear here." />
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "people" && (
+              <div className="gclass-people-shell">
+                <section className="gclass-people-section">
+                  <div className="gclass-people-head">
+                    <h2>Teachers</h2>
+                  </div>
+                  {ws.instructor && (
+                    <div className="classroom-person-row">
+                      <div className="avatar">{initials(ws.instructor.name)}</div>
                       <div>
-                        <strong>{post.author_name}</strong>
-                        <small>{new Date(post.created_at).toLocaleString()}</small>
+                        <strong>{ws.instructor.name}</strong>
+                        <small>{ws.instructor.email}</small>
+                      </div>
+                    </div>
+                  )}
+                </section>
+
+                <section className="gclass-people-section">
+                  <div className="gclass-people-head">
+                    <h2>{ws.canManage ? "Students" : "Classmates"}</h2>
+                    <span>{ws.classmates.length} students</span>
+                  </div>
+                  {ws.classmates.length ? ws.classmates.map((student) => (
+                    <div className="classroom-person-row" key={student.id}>
+                      <div className="avatar">{initials(student.name)}</div>
+                      <div className="classroom-person-info">
+                        <strong>{student.name}</strong>
+                        <small>{student.email}</small>
                       </div>
                       {ws.canManage && (
-                        <button type="button" className="icon-button" onClick={() => deleteAnnouncement(post.id)} aria-label="Delete announcement">
-                          <Icon name="close" size={15} />
+                        <button type="button" className="text-link danger-link" onClick={() => removeStudent(student.id, student.name)}>
+                          Remove
                         </button>
                       )}
                     </div>
-                    <h4>{post.title}</h4>
-                    <p className="stream-post-body">{post.body}</p>
-
-                    <div className="stream-comments">
-                      {post.comments.map((c) => (
-                        <div className="stream-comment" key={c.id}>
-                          <div className="avatar">{c.author_name.slice(0, 2).toUpperCase()}</div>
-                          <div className="stream-comment-body">
-                            <div className="stream-comment-meta">
-                              <strong>{c.author_name}</strong>
-                              <small>{new Date(c.created_at).toLocaleString()}</small>
-                              {(c.user_id === user.id || ws.canManage) && (
-                                <button type="button" className="text-link danger-link" onClick={() => deleteComment(c.id)}>Delete</button>
-                              )}
-                            </div>
-                            <p>{c.body}</p>
-                          </div>
-                        </div>
-                      ))}
-                      <form className="stream-comment-form" onSubmit={(e) => postComment(post.id, e)}>
-                        <input
-                          type="text"
-                          placeholder="Add class comment…"
-                          value={commentDrafts[post.id] || ""}
-                          onChange={(e) => setCommentDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))}
-                        />
-                        <button type="submit" className="button button-soft" disabled={busy}>Send</button>
-                      </form>
-                    </div>
-                  </article>
-                )) : (
-                  <EmptyPanel title="No announcements yet." description="Class updates and discussions will appear here." />
-                )}
+                  )) : <p className="muted-copy">No students enrolled yet.</p>}
+                </section>
               </div>
-            </div>
-          )}
+            )}
 
-          {tab === "classwork" && (
-            <div className="classroom-classwork">
-              {ws.canManage && (
-                <div className="classwork-toolbar">
-                  <button type="button" className="button button-primary" onClick={() => setCreateKind(createKind === "assignment" ? null : "assignment")}>
-                    <Icon name="plus" size={16} /> Create Assignment
-                  </button>
-                  <button type="button" className="button button-soft" onClick={() => setCreateKind(createKind === "material" ? null : "material")}>
-                    <Icon name="plus" size={16} /> Add Material
-                  </button>
-                </div>
-              )}
-
-              {createKind === "assignment" && ws.canManage && (
-                <form className="card-panel classwork-form" onSubmit={createAssignment}>
-                  <h3>New Assignment</h3>
-                  <div className="form-grid-2">
-                    <label>Title<input required value={hwForm.title} onChange={(e) => setHwForm({ ...hwForm, title: e.target.value })} /></label>
-                    <label>Topic<input value={hwForm.topic} onChange={(e) => setHwForm({ ...hwForm, topic: e.target.value })} placeholder="General" /></label>
-                    <label>Due date<input type="datetime-local" required value={hwForm.dueDate} onChange={(e) => setHwForm({ ...hwForm, dueDate: e.target.value })} /></label>
-                    <label>Points<input type="number" min="1" max="1000" required value={hwForm.maxPoints} onChange={(e) => setHwForm({ ...hwForm, maxPoints: e.target.value })} /></label>
-                  </div>
-                  <label>Instructions<textarea required rows={3} value={hwForm.description} onChange={(e) => setHwForm({ ...hwForm, description: e.target.value })} /></label>
-                  <div className="composer-actions">
-                    <button type="button" className="button button-soft" onClick={() => setCreateKind(null)}>Cancel</button>
-                    <button type="submit" className="button button-primary" disabled={busy}>Assign</button>
-                  </div>
-                </form>
-              )}
-
-              {createKind === "material" && ws.canManage && (
-                <form className="card-panel classwork-form" onSubmit={createMaterial}>
-                  <h3>New Course Material</h3>
-                  <div className="form-grid-2">
-                    <label>Title<input required value={matForm.title} onChange={(e) => setMatForm({ ...matForm, title: e.target.value })} /></label>
-                    <label>Topic<input value={matForm.topic} onChange={(e) => setMatForm({ ...matForm, topic: e.target.value })} placeholder="General" /></label>
-                  </div>
-                  <label>Resource URL (optional)<input type="url" placeholder="https://…" value={matForm.resourceUrl} onChange={(e) => setMatForm({ ...matForm, resourceUrl: e.target.value })} /></label>
-                  <label>Description<textarea rows={2} value={matForm.description} onChange={(e) => setMatForm({ ...matForm, description: e.target.value })} /></label>
-                  <div className="composer-actions">
-                    <button type="button" className="button button-soft" onClick={() => setCreateKind(null)}>Cancel</button>
-                    <button type="submit" className="button button-primary" disabled={busy}>Post Material</button>
-                  </div>
-                </form>
-              )}
-
-              {topics.map((topic) => {
-                const topicAssignments = ws.assignments.filter((a) => (a.topic || "General") === topic);
-                const topicMaterials = ws.materials.filter((m) => (m.topic || "General") === topic);
-                if (!topicAssignments.length && !topicMaterials.length) return null;
-                return (
-                  <section className="topic-section" key={topic}>
-                    <h2 className="topic-heading">{topic}</h2>
-
-                    {topicMaterials.map((m) => (
-                      <div className="card-panel classwork-item material-item" key={`mat-${m.id}`}>
-                        <div className="classwork-item-head">
-                          <span className="classwork-icon"><Icon name="book" size={16} /></span>
-                          <div className="classwork-item-title">
-                            <strong>{m.title}</strong>
-                            <small>Material · Posted {new Date(m.created_at).toLocaleDateString()}</small>
-                          </div>
-                          <div className="row-actions">
-                            {m.resource_url && (
-                              <a className="text-link" href={m.resource_url} target="_blank" rel="noreferrer">Open link</a>
-                            )}
-                            {ws.canManage && (
-                              <button type="button" className="text-link danger-link" onClick={() => deleteMaterial(m.id)}>Delete</button>
-                            )}
-                          </div>
-                        </div>
-                        {m.description && <p className="classwork-desc">{m.description}</p>}
+            {tab === "grades" && (
+              <div className="gclass-grades-shell card-panel">
+                {ws.canManage ? (
+                  <>
+                    <div className="gclass-grades-head">
+                      <div>
+                        <h2>Gradebook</h2>
+                        <p className="muted-copy">Edit scores directly in any turned-in cell or click Open to inspect student work.</p>
                       </div>
-                    ))}
-
-                    {topicAssignments.map((a) => {
-                      const isOpen = expandedId === a.id;
-                      const mySub = a.my_submission;
-                      const subsForAssignment = allSubmissions.filter((s) => s.assignment_id === a.id);
-                      return (
-                        <div className="card-panel classwork-item" key={`hw-${a.id}`}>
-                          <button type="button" className="classwork-item-head classwork-toggle" onClick={() => setExpandedId(isOpen ? null : a.id)}>
-                            <span className="classwork-icon"><Icon name="layers" size={16} /></span>
-                            <div className="classwork-item-title">
-                              <strong>{a.title}</strong>
-                              <small>Due {new Date(a.due_date).toLocaleDateString()} · {a.max_points} pts</small>
-                            </div>
-                            <div className="classwork-item-status">
-                              {ws.canManage ? (
-                                <span className="status-pill">{a.submission_count} turned in · {a.graded_count} graded</span>
-                              ) : mySub?.grade !== null && mySub?.grade !== undefined ? (
-                                <span className="status-pill status-done">Graded {mySub.grade}/{a.max_points}</span>
-                              ) : mySub ? (
-                                <span className="status-pill status-done">Turned in</span>
-                              ) : (
-                                <span className="status-pill">Assigned</span>
-                              )}
-                            </div>
-                          </button>
-
-                          {isOpen && (
-                            <div className="classwork-body">
-                              <p className="classwork-desc">{a.description}</p>
-                              {ws.canManage ? (
-                                <div className="instructor-sub-panel">
-                                  <div className="instructor-sub-head">
-                                    <strong>Student Submissions ({subsForAssignment.length})</strong>
-                                    <button type="button" className="text-link danger-link" onClick={() => deleteAssignment(a.id)}>Delete assignment</button>
-                                  </div>
-                                  {subsForAssignment.length ? subsForAssignment.map((s) => {
-                                    const draft = gradeDrafts[s.id] || { grade: s.grade ?? "", feedback: s.feedback || "" };
-                                    return (
-                                      <div className="sub-grade-row" key={s.id}>
-                                        <div className="sub-grade-info">
-                                          <strong>{s.student_name}</strong>
-                                          <small>{new Date(s.submitted_at).toLocaleString()}</small>
-                                          {s.content && <p>{s.content}</p>}
-                                          {s.file_name && (
-                                            <button type="button" className="text-link" onClick={() => setPreviewFile({ id: s.id, name: s.file_name })}>
-                                              View {s.file_name}
-                                            </button>
-                                          )}
-                                        </div>
-                                        <div className="sub-grade-inputs">
-                                          <input
-                                            type="number"
-                                            min="0"
-                                            max={a.max_points}
-                                            placeholder={`/${a.max_points}`}
-                                            value={draft.grade}
-                                            onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [s.id]: { ...draft, grade: e.target.value } }))}
-                                          />
-                                          <input
-                                            type="text"
-                                            placeholder="Feedback…"
-                                            value={draft.feedback}
-                                            onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [s.id]: { ...draft, feedback: e.target.value } }))}
-                                          />
-                                          <button type="button" className="button button-primary" disabled={busy} onClick={() => saveGrade(s.id, draft.grade, draft.feedback)}>
-                                            Save
-                                          </button>
-                                        </div>
-                                      </div>
-                                    );
-                                  }) : <p className="muted-copy">No submissions yet.</p>}
-                                </div>
-                              ) : (
-                                <div className="student-sub-panel">
-                                  {mySub ? (
-                                    <div className="my-sub-box">
-                                      <p><strong>Your work:</strong> {mySub.content || "(File attached)"}</p>
-                                      {mySub.file_name && (
-                                        <a className="text-link" href={`/api/submissions/${mySub.id}/file`} target="_blank" rel="noreferrer">
-                                          {mySub.file_name}
-                                        </a>
-                                      )}
-                                      {mySub.feedback && <p className="sub-feedback"><strong>Feedback:</strong> {mySub.feedback}</p>}
-                                      {mySub.grade === null && (
-                                        <button type="button" className="text-link danger-link" disabled={busy} onClick={() => unsubmitAssignment(a.id)}>
-                                          Unsubmit
-                                        </button>
-                                      )}
-                                    </div>
-                                  ) : (
-                                    <form className="inline-sub-form" onSubmit={(e) => submitAssignment(a.id, e)}>
-                                      <textarea
-                                        rows={3}
-                                        placeholder="Write your response or paste a link…"
-                                        value={subText}
-                                        onChange={(e) => setSubText(e.target.value)}
-                                      />
-                                      <div className="inline-sub-actions">
-                                        <input type="file" onChange={(e) => setSubFile(e.target.files?.[0] || null)} />
-                                        <button type="submit" className="button button-primary" disabled={busy}>Turn in</button>
-                                      </div>
-                                    </form>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </section>
-                );
-              })}
-
-              {!ws.assignments.length && !ws.materials.length && (
-                <EmptyPanel title="No classwork yet." description="Assignments and materials posted for this class will appear here." />
-              )}
-            </div>
-          )}
-
-          {tab === "people" && (
-            <div className="classroom-people">
-              <section className="card-panel">
-                <h2>Teachers</h2>
-                {ws.instructor && (
-                  <div className="classroom-person-row">
-                    <div className="avatar">{ws.instructor.name.slice(0, 2).toUpperCase()}</div>
-                    <div>
-                      <strong>{ws.instructor.name}</strong>
-                      <small>{ws.instructor.email}</small>
                     </div>
-                  </div>
-                )}
-              </section>
-
-              <section className="card-panel">
-                <div className="panel-heading">
-                  <h2>Students</h2>
-                  <span className="row-badge">{ws.classmates.length}</span>
-                </div>
-                {ws.classmates.length ? ws.classmates.map((student) => (
-                  <div className="classroom-person-row" key={student.id}>
-                    <div className="avatar">{student.name.slice(0, 2).toUpperCase()}</div>
-                    <div className="classroom-person-info">
-                      <strong>{student.name}</strong>
-                      <small>{student.email}</small>
-                    </div>
-                    {ws.canManage && (
-                      <button type="button" className="text-link danger-link" onClick={() => removeStudent(student.id, student.name)}>
-                        Remove
-                      </button>
-                    )}
-                  </div>
-                )) : <p className="muted-copy">No students enrolled yet.</p>}
-              </section>
-            </div>
-          )}
-
-          {tab === "grades" && (
-            <div className="classroom-grades card-panel">
-              {ws.canManage ? (
-                <>
-                  <h2>Gradebook</h2>
-                  {ws.classmates.length && ws.assignments.length ? (
-                    <div className="gradebook-scroll">
-                      <table className="gradebook-table">
-                        <thead>
-                          <tr>
-                            <th>Student</th>
-                            {ws.assignments.map((a) => (
-                              <th key={a.id}>{a.title}<small>/{a.max_points}</small></th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {ws.classmates.map((st) => (
-                            <tr key={st.id}>
-                              <td><strong>{st.name}</strong></td>
+                    {ws.classmates.length && ws.assignments.length ? (
+                      <div className="gradebook-scroll">
+                        <table className="gradebook-table gclass-gradebook">
+                          <thead>
+                            <tr>
+                              <th>Student</th>
+                              <th>Overall</th>
+                              {ws.assignments.map((a) => (
+                                <th key={a.id}>
+                                  <button type="button" className="text-link" onClick={() => openAssignmentDetail(a.id, "student_work")}>
+                                    {a.title}
+                                  </button>
+                                  <small>Due {formatDate(a.due_date)} · /{a.max_points}</small>
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr className="gclass-avg-row">
+                              <td>Class average</td>
+                              <td>—</td>
                               {ws.assignments.map((a) => {
-                                const sub = allSubmissions.find((s) => s.assignment_id === a.id && s.student_id === st.id);
-                                return (
-                                  <td key={a.id}>
-                                    {sub?.grade !== null && sub?.grade !== undefined
-                                      ? <span className="status-pill status-done">{sub.grade}</span>
-                                      : sub
-                                      ? <span className="status-pill">Turned in</span>
-                                      : <span className="muted-copy">—</span>}
-                                  </td>
-                                );
+                                const graded = allSubmissions.filter((s) => s.assignment_id === a.id && s.grade !== null);
+                                const avg = graded.length ? Math.round((graded.reduce((sum, s) => sum + Number(s.grade), 0) / graded.length) * 10) / 10 : null;
+                                return <td key={a.id}>{avg !== null ? `${avg} / ${a.max_points}` : "—"}</td>;
                               })}
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                            {ws.classmates.map((st) => {
+                              const studentSubs = allSubmissions.filter((s) => s.student_id === st.id && s.grade !== null);
+                              const totalEarned = studentSubs.reduce((sum, s) => sum + Number(s.grade), 0);
+                              const totalPossible = studentSubs.reduce((sum, s) => sum + Number(s.max_points || 100), 0);
+                              const overall = totalPossible > 0 ? `${Math.round((totalEarned / totalPossible) * 100)}%` : "—";
+                              return (
+                                <tr key={st.id}>
+                                  <td>
+                                    <div className="gclass-gradebook-student">
+                                      <span className="avatar">{initials(st.name)}</span>
+                                      <strong>{st.name}</strong>
+                                    </div>
+                                  </td>
+                                  <td><strong>{overall}</strong></td>
+                                  {ws.assignments.map((a) => {
+                                    const sub = allSubmissions.find((s) => s.assignment_id === a.id && s.student_id === st.id);
+                                    const draft = sub ? gradeDrafts[sub.id] || { grade: sub.grade ?? "", feedback: sub.feedback || "" } : null;
+                                    return (
+                                      <td key={a.id}>
+                                        {sub ? (
+                                          <div className="gclass-grade-cell">
+                                            <input
+                                              type="number"
+                                              min="0"
+                                              max={a.max_points}
+                                              placeholder={`/${a.max_points}`}
+                                              value={draft.grade}
+                                              onChange={(e) => setGradeDrafts((prev) => ({ ...prev, [sub.id]: { ...draft, grade: e.target.value } }))}
+                                              onKeyDown={(e) => {
+                                                if (e.key === "Enter" && draft.grade !== "") {
+                                                  e.preventDefault();
+                                                  saveGrade(sub.id, draft.grade, draft.feedback);
+                                                }
+                                              }}
+                                            />
+                                            <button
+                                              type="button"
+                                              className="text-link"
+                                              title="Review & return work"
+                                              onClick={() => openAssignmentDetail(a.id, "student_work", st.id)}
+                                            >
+                                              Open
+                                            </button>
+                                            {String(draft.grade) !== String(sub.grade ?? "") && draft.grade !== "" && (
+                                              <button
+                                                type="button"
+                                                className="text-link"
+                                                disabled={busy}
+                                                onClick={() => saveGrade(sub.id, draft.grade, draft.feedback)}
+                                              >
+                                                Save
+                                              </button>
+                                            )}
+                                          </div>
+                                        ) : (
+                                          <span className="muted-copy">Missing</span>
+                                        )}
+                                      </td>
+                                    );
+                                  })}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : <p className="muted-copy">Gradebook will populate once students and assignments exist.</p>}
+                  </>
+                ) : (
+                  <>
+                    <div className="gclass-grades-head">
+                      <div>
+                        <h2>Your grades</h2>
+                        <p className="muted-copy">Click any assignment to view instructions, your submission, or feedback.</p>
+                      </div>
+                      {(() => {
+                        const graded = ws.assignments.filter((a) => a.my_submission && a.my_submission.grade !== null);
+                        const earned = graded.reduce((sum, a) => sum + Number(a.my_submission.grade), 0);
+                        const possible = graded.reduce((sum, a) => sum + Number(a.max_points), 0);
+                        return (
+                          <div className="gclass-overall-chip">
+                            <strong>{possible > 0 ? `${Math.round((earned / possible) * 100)}%` : "—"}</strong>
+                            <span>Overall average</span>
+                          </div>
+                        );
+                      })()}
                     </div>
-                  ) : <p className="muted-copy">Gradebook will populate once students and assignments exist.</p>}
-                </>
-              ) : (
-                <>
-                  <h2>Your Grades</h2>
-                  {ws.assignments.length ? (
-                    <table className="gradebook-table">
-                      <thead>
-                        <tr>
-                          <th>Assignment</th>
-                          <th>Due</th>
-                          <th>Status</th>
-                          <th>Score</th>
-                          <th>Feedback</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {ws.assignments.map((a) => {
-                          const s = a.my_submission;
-                          return (
-                            <tr key={a.id}>
-                              <td><strong>{a.title}</strong></td>
-                              <td>{new Date(a.due_date).toLocaleDateString()}</td>
-                              <td>{s?.grade !== null && s?.grade !== undefined ? "Graded" : s ? "Turned in" : "Missing / Assigned"}</td>
-                              <td>{s?.grade !== null && s?.grade !== undefined ? `${s.grade} / ${a.max_points}` : `— / ${a.max_points}`}</td>
-                              <td>{s?.feedback || "—"}</td>
+                    {ws.assignments.length ? (
+                      <div className="gradebook-scroll">
+                        <table className="gradebook-table">
+                          <thead>
+                            <tr>
+                              <th>Assignment</th>
+                              <th>Due</th>
+                              <th>Status</th>
+                              <th>Score</th>
+                              <th>Feedback</th>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  ) : <p className="muted-copy">No assignments in this class yet.</p>}
-                </>
-              )}
-            </div>
-          )}
-        </>
-      )}
+                          </thead>
+                          <tbody>
+                            {ws.assignments.map((a) => {
+                              const s = a.my_submission;
+                              return (
+                                <tr key={a.id}>
+                                  <td>
+                                    <button type="button" className="text-link" onClick={() => openAssignmentDetail(a.id)}>
+                                      {a.title}
+                                    </button>
+                                  </td>
+                                  <td className="gclass-nowrap">{formatDate(a.due_date)}</td>
+                                  <td>
+                                    {s?.grade !== null && s?.grade !== undefined
+                                      ? <span className="gclass-status is-graded">Graded</span>
+                                      : s ? <span className="gclass-status is-done">Turned in</span> : <span className="gclass-status">Assigned</span>}
+                                  </td>
+                                  <td className="gclass-nowrap">{s?.grade !== null && s?.grade !== undefined ? `${s.grade} / ${a.max_points}` : `— / ${a.max_points}`}</td>
+                                  <td>{s?.feedback || "—"}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : <p className="muted-copy">No assignments in this class yet.</p>}
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+        </div>
+      </div>
+
+      <aside className={`sidebar gclass-rightbar ${rightCollapsed ? "is-collapsed" : ""}`} aria-label="Classroom menu">
+        <div className="sidebar-header">
+          <button
+            type="button"
+            className="sidebar-toggle"
+            onClick={toggleRightSidebar}
+            aria-label={rightCollapsed ? "Expand classroom menu" : "Minimize classroom menu"}
+            title={rightCollapsed ? "Expand classroom menu" : "Minimize classroom menu"}
+          >
+            <Icon name="sidebar" size={17} />
+          </button>
+          <span className="brand-wordmark gclass-rightbar-title">Class<span>room</span></span>
+        </div>
+
+        <nav className="sidebar-nav">
+          <div className="sidebar-section-label">Class</div>
+          <div className="sidebar-menu">
+            <button
+              type="button"
+              className="sidebar-link"
+              onClick={() => { onSelectCourse(null); setDetailAssignmentId(null); }}
+              title={rightCollapsed ? "All classes" : undefined}
+              aria-label="All classes"
+            >
+              <span className="sidebar-link-icon"><Icon name="grid" size={19} /></span>
+              <span className="sidebar-link-label">All classes</span>
+            </button>
+
+            {rightCollapsed ? (
+              <button
+                type="button"
+                className="sidebar-link"
+                onClick={() => setRightCollapsed(false)}
+                title={`Switch class (${ws?.course?.code || ""})`}
+                aria-label="Switch class"
+              >
+                <span className="sidebar-link-icon"><Icon name="book" size={19} /></span>
+                <span className="sidebar-link-label">Switch class</span>
+              </button>
+            ) : (
+              <div className="gclass-sidebar-select-wrap">
+                <DropdownSelect
+                  compact
+                  alignRight
+                  minMenuWidth={248}
+                  ariaLabel="Switch class"
+                  className="gclass-sidebar-select-box"
+                  value={activeId}
+                  onChange={(val) => { onSelectCourse(Number(val)); setDetailAssignmentId(null); }}
+                  options={courses.map((c) => ({ value: c.id, badge: c.code, label: c.title }))}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="sidebar-section-label gclass-rightbar-section">Sections</div>
+          <div className="sidebar-menu">
+            {rightSections.map((t) => {
+              const isActive = tab === t.id && !detailAssignmentId;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className={`sidebar-link ${isActive ? "active" : ""}`}
+                  onClick={() => { setTab(t.id); setDetailAssignmentId(null); if (t.id !== "stream") setShowInfo(false); }}
+                  title={rightCollapsed ? t.label : undefined}
+                  aria-label={t.label}
+                >
+                  <span className="sidebar-link-icon"><Icon name={t.icon} size={19} /></span>
+                  <span className="sidebar-link-label">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        <div className="sidebar-footer">
+          <button
+            type="button"
+            className={`sidebar-link ${showInfo && tab === "stream" && !detailAssignmentId ? "active" : ""}`}
+            onClick={() => { setTab("stream"); setDetailAssignmentId(null); setShowInfo((v) => !v); }}
+            title={rightCollapsed ? "Class info" : undefined}
+            aria-label="Toggle class info"
+          >
+            <span className="sidebar-link-icon"><Icon name="info" size={19} /></span>
+            <span className="sidebar-link-label">Class info</span>
+          </button>
+        </div>
+      </aside>
 
       {previewFile && (
         <div className="modal-backdrop" onClick={() => setPreviewFile(null)}>

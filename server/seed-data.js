@@ -114,7 +114,8 @@ export function seedDemoData(db, bcrypt, uploadDirectory) {
   const passwordHash = bcrypt.hashSync("12345678", 10);
 
   const resetAndSeed = db.transaction(() => {
-    if (tableExists(db, "courses")) db.prepare("DELETE FROM courses").run();
+    if (tableExists(db, "announcement_comments")) db.prepare("DELETE FROM announcement_comments").run();
+    if (tableExists(db, "course_materials")) db.prepare("DELETE FROM course_materials").run();
     if (tableExists(db, "saved_courses")) db.prepare("DELETE FROM saved_courses").run();
     if (tableExists(db, "profile_comments")) db.prepare("DELETE FROM profile_comments").run();
     if (tableExists(db, "notifications")) db.prepare("DELETE FROM notifications").run();
@@ -122,39 +123,24 @@ export function seedDemoData(db, bcrypt, uploadDirectory) {
     if (tableExists(db, "submissions")) db.prepare("DELETE FROM submissions").run();
     if (tableExists(db, "assignments")) db.prepare("DELETE FROM assignments").run();
     if (tableExists(db, "enrollments")) db.prepare("DELETE FROM enrollments").run();
+    if (tableExists(db, "courses")) db.prepare("DELETE FROM courses").run();
+    if (tableExists(db, "users")) db.prepare("DELETE FROM users").run();
+    if (tableExists(db, "sqlite_sequence")) db.prepare("DELETE FROM sqlite_sequence").run();
 
     const userColumns = db.prepare("PRAGMA table_info(users)").all().map((c) => c.name);
     const hasBio = userColumns.includes("bio");
 
-    const existingAdmin = db.prepare("SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1").get();
-    if (existingAdmin) {
-      db.prepare("DELETE FROM users WHERE id != ?").run(existingAdmin.id);
-      if (hasBio) {
-        db.prepare(`
-          UPDATE users SET name = ?, email = ?, password_hash = ?, bio = ?, phone = ?, created_at = ?
-          WHERE id = ?
-        `).run("coursePulse Administrator", "admin@mail.com", passwordHash,
-          "Administrator for the coursePulse learning community.", "", shiftedDate(-190), existingAdmin.id);
-      } else {
-        db.prepare(`
-          UPDATE users SET name = ?, email = ?, password_hash = ?, created_at = ?
-          WHERE id = ?
-        `).run("coursePulse Administrator", "admin@mail.com", passwordHash, shiftedDate(-190), existingAdmin.id);
-      }
+    if (hasBio) {
+      db.prepare(`
+        INSERT INTO users (name, email, password_hash, role, bio, phone, created_at)
+        VALUES (?, ?, ?, 'admin', ?, '', ?)
+      `).run("coursePulse Administrator", "admin@mail.com", passwordHash,
+        "Administrator for the coursePulse learning community.", shiftedDate(-190));
     } else {
-      db.prepare("DELETE FROM users").run();
-      if (hasBio) {
-        db.prepare(`
-          INSERT INTO users (name, email, password_hash, role, bio, phone, created_at)
-          VALUES (?, ?, ?, 'admin', ?, '', ?)
-        `).run("coursePulse Administrator", "admin@mail.com", passwordHash,
-          "Administrator for the coursePulse learning community.", shiftedDate(-190));
-      } else {
-        db.prepare(`
-          INSERT INTO users (name, email, password_hash, role, created_at)
-          VALUES (?, ?, ?, 'admin', ?)
-        `).run("coursePulse Administrator", "admin@mail.com", passwordHash, shiftedDate(-190));
-      }
+      db.prepare(`
+        INSERT INTO users (name, email, password_hash, role, created_at)
+        VALUES (?, ?, ?, 'admin', ?)
+      `).run("coursePulse Administrator", "admin@mail.com", passwordHash, shiftedDate(-190));
     }
     const admin = db.prepare("SELECT id FROM users WHERE email = ?").get("admin@mail.com");
 
